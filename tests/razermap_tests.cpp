@@ -185,9 +185,9 @@ class RazermapTests : public QObject {
 private slots:
     void initTestCase() { QQuickStyle::setStyle("Material"); }
 
-    void deviceCatalogMatchesThreeRazerModels() {
+    void deviceCatalogMatchesTheSupportedModels() {
         using namespace razermap;
-        QCOMPARE(supportedDevices().size(), 3);
+        QCOMPARE(supportedDevices().size(), 4);
 
         const auto *tartarus = matchHardwareDevice(0x1532, 0x02eb, "Razer Tartarus V2 Pro");
         QVERIFY(tartarus != nullptr);
@@ -229,6 +229,143 @@ private slots:
         for (const auto &spec : supportedDevices())
             for (const uint16_t pid : spec.receiverProductIds)
                 QVERIFY(spec.productIds.contains(pid));
+    }
+
+    void keyboardLayoutMatchesTheHardware() {
+        using namespace razermap;
+        const auto *keyboard = matchHardwareDevice(0x1532, 0x02a5, "Razer BlackWidow V4 75%");
+        QVERIFY(keyboard != nullptr);
+        QCOMPARE(keyboard->id, QString("blackwidow-v4-75"));
+        QCOMPARE(keyboard->configInterface, 3);
+        QCOMPARE(keyboard->reportInterface, 1);
+
+        // Fnを含めて86キー（Fn以外の85個が通常のキー）と、丸ボタン2個、ローラーの上下。
+        int keys = 0;
+        QSet<QString> ids;
+        QSet<uint32_t> codes;
+        for (const ControlSpec &ctrl : keyboard->controls) {
+            if (ctrl.evdevCode <= 0xFFFF)
+                ++keys;
+            ids.insert(ctrl.id);
+            codes.insert(ctrl.evdevCode);
+            QVERIFY2(ctrl.x >= 0 && ctrl.x + ctrl.w <= 1 && ctrl.y >= 0 && ctrl.y + ctrl.h <= 1, qPrintable(ctrl.id));
+        }
+        QCOMPARE(keys, 85);
+        QCOMPARE(keyboard->controls.size(), 90);
+        QCOMPARE(ids.size(), 90);
+        QCOMPARE(codes.size(), 90);
+        // 図の中でキーが重ならない。
+        for (const ControlSpec &a : keyboard->controls) {
+            for (const ControlSpec &b : keyboard->controls) {
+                const bool apart = a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+                QVERIFY2(a.id == b.id || apart, qPrintable(a.id + " overlaps " + b.id));
+            }
+        }
+
+        QCOMPARE(keyboard->fnCode, kCodeVendorButton + 0x01);
+        QCOMPARE(findControl(*keyboard, "fn")->evdevCode, keyboard->fnCode);
+        QCOMPARE(findControl(*keyboard, "media_left")->evdevCode, kCodeVendorButton + 0x55);
+        QCOMPARE(findControl(*keyboard, "media_right")->evdevCode, kCodeVendorButton + 0x52);
+        // スイッチの並びは、右Shiftの右に上矢印、Fnの右に右Ctrlと左・下・右の矢印。
+        QVERIFY(findControl(*keyboard, "key_rightshift")->x < findControl(*keyboard, "key_up")->x);
+        QVERIFY(findControl(*keyboard, "fn")->x < findControl(*keyboard, "key_rightctrl")->x);
+        QVERIFY(findControl(*keyboard, "key_rightctrl")->x < findControl(*keyboard, "key_left")->x);
+        // 既定の動作に使うキーは、割り当て先としても選べる。
+        for (const ControlSpec &ctrl : keyboard->controls) {
+            for (const uint32_t code : {ctrl.defaultOutput, ctrl.fnOutput})
+                QVERIFY2(code == 0 || findKeyByEvdevCode(code), qPrintable(ctrl.id));
+            if (ctrl.evdevCode <= 0xFFFF)
+                QVERIFY2(findKeyByEvdevCode(ctrl.evdevCode), qPrintable(ctrl.id));
+        }
+    }
+
+    void keyboardKeepsItsNormalModeActions() {
+        using namespace razermap;
+        const auto *keyboard = findDeviceSpec("blackwidow-v4-75");
+        RemapEngine engine(keyboard);
+        engine.setProfile({});
+        QString ctrlId;
+
+        // キーはそのまま通す。
+        QCOMPARE(engine.processKey(KEY_Q, 1, &ctrlId)[0], (OutputEvent{EV_KEY, KEY_Q, 1}));
+        QCOMPARE(ctrlId, QString("key_q"));
+        QCOMPARE(engine.processKey(KEY_Q, 0)[0], (OutputEvent{EV_KEY, KEY_Q, 0}));
+
+        // ローラーと丸ボタンは、割り当てがなければ通常モードと同じキーを出す。
+        const auto up = engine.processRel(REL_WHEEL, 1, &ctrlId);
+        QCOMPARE(ctrlId, QString("roller_up"));
+        QCOMPARE(up.size(), 4);
+        QCOMPARE(up[0], (OutputEvent{EV_KEY, KEY_VOLUMEUP, 1}));
+        QCOMPARE(up[2], (OutputEvent{EV_KEY, KEY_VOLUMEUP, 0}));
+        QVERIFY(engine.processRel(REL_WHEEL_HI_RES, 120).isEmpty());
+        QCOMPARE(engine.processRel(REL_WHEEL, -1)[0], (OutputEvent{EV_KEY, KEY_VOLUMEDOWN, 1}));
+        QVERIFY(engine.processRel(REL_WHEEL_HI_RES, -120).isEmpty());
+        QCOMPARE(engine.processKey(kCodeVendorButton + 0x55, 1)[0], (OutputEvent{EV_KEY, KEY_PLAYPAUSE, 1}));
+        QCOMPARE(engine.processKey(kCodeVendorButton + 0x55, 0)[0], (OutputEvent{EV_KEY, KEY_PLAYPAUSE, 0}));
+        QCOMPARE(engine.processKey(kCodeVendorButton + 0x52, 1)[0], (OutputEvent{EV_KEY, KEY_MUTE, 1}));
+        QCOMPARE(engine.processKey(kCodeVendorButton + 0x52, 0)[0], (OutputEvent{EV_KEY, KEY_MUTE, 0}));
+
+        // Fn自体は何も出さない。押している間は、組み合わせのあるキーだけが変わる。
+        QVERIFY(engine.processKey(keyboard->fnCode, 1, &ctrlId).isEmpty());
+        QCOMPARE(ctrlId, QString("fn"));
+        QCOMPARE(engine.processKey(KEY_PAGEUP, 1)[0], (OutputEvent{EV_KEY, KEY_HOME, 1}));
+        QCOMPARE(engine.processKey(KEY_PAGEUP, 2)[0], (OutputEvent{EV_KEY, KEY_HOME, 2}));
+        QCOMPARE(engine.processKey(KEY_F1, 1)[0], (OutputEvent{EV_KEY, KEY_F1, 1}));
+        QCOMPARE(engine.processKey(KEY_F1, 0)[0], (OutputEvent{EV_KEY, KEY_F1, 0}));
+        // Fnを先に離しても、押したときのキーを離す。
+        QVERIFY(engine.processKey(keyboard->fnCode, 0).isEmpty());
+        QCOMPARE(engine.processKey(KEY_PAGEUP, 0)[0], (OutputEvent{EV_KEY, KEY_HOME, 0}));
+        QCOMPARE(engine.processKey(KEY_PAGEUP, 1)[0], (OutputEvent{EV_KEY, KEY_PAGEUP, 1}));
+        QCOMPARE(engine.processKey(KEY_PAGEUP, 0)[0], (OutputEvent{EV_KEY, KEY_PAGEUP, 0}));
+
+        const QList<QPair<uint32_t, uint16_t>> combos = {
+            {KEY_P, KEY_SYSRQ}, {KEY_DELETE, KEY_SLEEP}, {KEY_PAGEDOWN, KEY_END}, {KEY_INSERT, KEY_NUMLOCK}};
+        engine.processKey(keyboard->fnCode, 1);
+        for (const auto &combo : combos) {
+            QCOMPARE(engine.processKey(combo.first, 1)[0], (OutputEvent{EV_KEY, combo.second, 1}));
+            QCOMPARE(engine.processKey(combo.first, 0)[0], (OutputEvent{EV_KEY, combo.second, 0}));
+        }
+        engine.processKey(keyboard->fnCode, 0);
+
+        // 組み合わせは、そのキーの割り当てより優先する。割り当ては、Fnを押していないときに効く。
+        Profile swapped;
+        swapped.bindings.insert("key_pageup", {ActionKind::KeyCombo, {}, "KEY_F13"});
+        swapped.bindings.insert("key_up", {ActionKind::KeyCombo, {}, "KEY_RIGHTSHIFT"});
+        swapped.bindings.insert("roller_up", {ActionKind::Disabled, {}, {}});
+        engine.setProfile(swapped);
+        QCOMPARE(engine.processKey(KEY_PAGEUP, 1)[0], (OutputEvent{EV_KEY, KEY_F13, 1}));
+        QCOMPARE(engine.processKey(KEY_PAGEUP, 0)[0], (OutputEvent{EV_KEY, KEY_F13, 0}));
+        QCOMPARE(engine.processKey(KEY_UP, 1)[0], (OutputEvent{EV_KEY, KEY_RIGHTSHIFT, 1}));
+        QCOMPARE(engine.processKey(KEY_UP, 0)[0], (OutputEvent{EV_KEY, KEY_RIGHTSHIFT, 0}));
+        engine.processKey(keyboard->fnCode, 1);
+        QCOMPARE(engine.processKey(KEY_PAGEUP, 1)[0], (OutputEvent{EV_KEY, KEY_HOME, 1}));
+        QCOMPARE(engine.processKey(KEY_PAGEUP, 0)[0], (OutputEvent{EV_KEY, KEY_HOME, 0}));
+        engine.processKey(keyboard->fnCode, 0);
+        // 無効にしたローラーは、キーもスクロールも出さない。
+        QVERIFY(engine.processRel(REL_WHEEL, 1).isEmpty());
+        QVERIFY(engine.processRel(REL_WHEEL_HI_RES, 120).isEmpty());
+
+        // Fnに別のキーを割り当てると、Fnはそのキーになり、組み合わせは働かない。無効にしたときも働かない。
+        Profile fnBound;
+        fnBound.bindings.insert("fn", {ActionKind::KeyCombo, {}, "KEY_F14"});
+        engine.setProfile(fnBound);
+        QCOMPARE(engine.processKey(keyboard->fnCode, 1)[0], (OutputEvent{EV_KEY, KEY_F14, 1}));
+        QCOMPARE(engine.processKey(KEY_PAGEUP, 1)[0], (OutputEvent{EV_KEY, KEY_PAGEUP, 1}));
+        QCOMPARE(engine.processKey(KEY_PAGEUP, 0)[0], (OutputEvent{EV_KEY, KEY_PAGEUP, 0}));
+        QCOMPARE(engine.processKey(keyboard->fnCode, 0)[0], (OutputEvent{EV_KEY, KEY_F14, 0}));
+        Profile fnDisabled;
+        fnDisabled.bindings.insert("fn", {ActionKind::Disabled, {}, {}});
+        engine.setProfile(fnDisabled);
+        QVERIFY(engine.processKey(keyboard->fnCode, 1).isEmpty());
+        QCOMPARE(engine.processKey(KEY_PAGEUP, 1)[0], (OutputEvent{EV_KEY, KEY_PAGEUP, 1}));
+        QCOMPARE(engine.processKey(KEY_PAGEUP, 0)[0], (OutputEvent{EV_KEY, KEY_PAGEUP, 0}));
+        QVERIFY(engine.processKey(keyboard->fnCode, 0).isEmpty());
+
+        // マウスのホイールは、割り当てがなければスクロールのまま通す。
+        RemapEngine mouse(findDeviceSpec("viper-v3-pro"));
+        mouse.setProfile({});
+        QCOMPARE(mouse.processRel(REL_WHEEL, 1)[0], (OutputEvent{EV_REL, REL_WHEEL, 1}));
+        QCOMPARE(mouse.processRel(REL_WHEEL_HI_RES, 120)[0], (OutputEvent{EV_REL, REL_WHEEL_HI_RES, 120}));
     }
 
     void udevRuleCoversEverySupportedProduct() {
@@ -1007,7 +1144,7 @@ private slots:
         QCOMPARE(backend.profiles().size(), 1);
         QCOMPARE(title->property("text").toString(), QString("Default"));
 
-        // 2と3、タブで機器を切り替える。
+        // 2から4、タブで機器を切り替える。
         QTest::keyClick(window, Qt::Key_2);
         QCOMPARE(backend.selectedDeviceId(), QString("viper-v3-pro"));
         QTest::keyClick(window, Qt::Key_3);
@@ -1020,6 +1157,28 @@ private slots:
         click(window, item(root, "plate_6"));
         QCOMPARE(backend.selectedSidePlate(), QString("6"));
         QCOMPARE(backend.controls().size(), 19);
+
+        // 4でキーボードを選ぶ。Fnとの組み合わせがあるキーは、右列にそのキーを出す。
+        QTest::keyClick(window, Qt::Key_4);
+        QCOMPARE(backend.selectedDeviceId(), QString("blackwidow-v4-75"));
+        QCOMPARE(backend.controls().size(), 90);
+        auto *fnAction = item(root, "fnAction");
+        QVERIFY(fnAction);
+        QTRY_VERIFY(item(root, "ctrl_key_pageup"));
+        click(window, item(root, "ctrl_key_pageup"));
+        QCOMPARE(backend.selectedControlId(), QString("key_pageup"));
+        QVERIFY(fnAction->isVisible());
+        QCOMPARE(fnAction->property("text").toString(), QString("With Fn: Home"));
+        click(window, item(root, "ctrl_key_q"));
+        QCOMPARE(backend.selectedControlId(), QString("key_q"));
+        QVERIFY(!fnAction->isVisible());
+        // 右側の修飾キーは、一覧から割り当て先に選ぶ。
+        click(window, item(root, "ctrl_key_up"));
+        backend.setBindingKeyCombo({}, "KEY_RIGHTSHIFT");
+        QCOMPARE(bindingValue->property("text").toString(), QString("Right Shift"));
+        click(window, item(root, "mode_default"));
+        QCOMPARE(backend.remappedCount(), 0);
+
         click(window, item(root, "device_tartarus-v2-pro"));
         QCOMPARE(backend.selectedDeviceId(), QString("tartarus-v2-pro"));
 

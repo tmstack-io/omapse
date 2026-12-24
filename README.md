@@ -7,6 +7,7 @@ A Synapse-style key remapper for Razer devices built for Omarchy and Hyprland us
 - **Razer Tartarus V2 Pro** (`1532:02eb`) — 27 keys, the three buttons beside the thumbstick, the thumbstick click, and the analog thumbstick as 4-Way / 8-Way keys or as a gamepad stick
 - **Razer Viper V3 Pro** (`1532:00c1` / `00c0` / `00b8`) — primary buttons, scroll wheel, thumb side buttons, and the bottom button
 - **Razer Naga V3 Pro** (`1532:00e8` / `00e7`, plus Naga V2 Pro) — every top and edge button, the tilt wheel, the bottom button, and the magnetic side plate switcher (2 / 6 / 12 buttons)
+- **Razer BlackWidow V4 75%** (`1532:02a5`, Japanese layout) — every key, `Fn`, the two round buttons, and the roller
 
 ## Features
 
@@ -23,7 +24,7 @@ A Synapse-style key remapper for Razer devices built for Omarchy and Hyprland us
 
 | Key | Action |
 |---|---|
-| `1` / `2` / `3` | Switch between Tartarus V2 Pro, Viper V3 Pro, and Naga V3 Pro |
+| `1` – `4` | Switch between Tartarus V2 Pro, Viper V3 Pro, Naga V3 Pro, and BlackWidow V4 75% |
 | `M` | Cycle Tartarus thumbstick mode (`4-Way` → `8-Way` → `Analog`) |
 | `N` | Create a new profile |
 | `R` | Record a key or a shortcut for the selected button |
@@ -33,7 +34,7 @@ A Synapse-style key remapper for Razer devices built for Omarchy and Hyprland us
 
 ## Permissions for Live Remapping
 
-Razermap reads `/dev/input/event*`, talks to the devices over `/dev/hidraw*`, and writes `/dev/uinput` as your own user. It needs no other driver or daemon: the kernel's standard HID drivers handle the devices. Install the udev rule, which lets the logged-in user use the supported Razer devices (and nothing else) and create the virtual output device:
+Razermap reads `/dev/input/event*`, talks to the devices over `/dev/hidraw*`, and writes `/dev/uinput` as your own user. It needs no other driver or daemon: the kernel's standard HID drivers handle the devices. Install the udev rule, which lets the logged-in user use the supported Razer devices (and nothing else) and create the virtual output device. The supported devices include a keyboard, so with the rule installed any program running as you can read what is typed on it:
 
 ```bash
 sudo install -m 0644 share/70-razermap.rules /etc/udev/rules.d/70-razermap.rules
@@ -49,8 +50,9 @@ While the remapper runs, Razermap puts each device into its driver mode. In that
 - Buttons the device has no standard key for (the Naga's extra top and edge buttons and its wheel tilt, the Tartarus's thumb buttons and stick click, the Viper's bottom button) arrive as vendor reports over hidraw. They do nothing until a profile gives them a key.
 - The Tartarus thumbstick arrives as a gamepad stick. In the 4-Way and 8-Way modes Razermap takes it over and sends a key for each direction; in the Analog mode it leaves the stick to the device's own gamepad. The stick's orientation and whether it is the left or the right stick are the only settings Razermap writes to a device: they go to the device's active settings when the remapper starts and when the profile changes.
 - The Naga reports which side plate is attached, and tells Razermap when it is swapped. The window marks the attached plate, and the remapper uses that plate's bindings. The plate picker only chooses which plate's layout you are editing, so the 2-, 6-, and 12-button plates can each be set up whichever one is on the mouse.
+- The BlackWidow sends its `Fn` key and round buttons as vendor reports and its roller as a mouse wheel, and in driver mode it no longer acts on them itself. Razermap gives them the keys the keyboard sends in its normal mode: Play/Pause and Mute for the round buttons, volume for the roller, and, while `Fn` is held, Print Screen on `P`, Sleep on `Del`, Home on `PgUp`, End on `PgDn`, and Num Lock on `Ins`. The round buttons and the roller can be rebound like any key; the `Fn` combinations are fixed, and stop when `Fn` itself is bound to a key or disabled. The layout shown is the one the switches have, whatever keycaps are on them.
 - When the remapper stops, the device returns to its normal mode and the stick settings to what they were. Nothing else in the onboard memory is touched. If Razermap is killed before it can do that, the device stays in driver mode until it is powered off and on, or until Razermap runs again.
-- Functions the device performed by itself through its onboard assignments, such as switching DPI stages, are not carried out in driver mode.
+- Functions the device performed by itself through its onboard assignments, such as switching DPI stages, or the BlackWidow's backlight brightness (`Fn`+`F11`/`F12`), macro recording (`Fn`+`F9`), and gaming mode (`Fn`+`F10`), are not carried out in driver mode.
 
 ## Connection States
 

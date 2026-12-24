@@ -47,6 +47,7 @@ RemapEngine::RemapEngine(const DeviceSpec *spec) : m_spec(spec) {}
 void RemapEngine::setDevice(const DeviceSpec *spec) {
     m_spec = spec;
     m_held.clear();
+    m_fnHeld = false;
     m_stickX = m_stickY = 0;
     m_stickSector.clear();
     m_stickHeldCodes.clear();
@@ -172,10 +173,13 @@ QList<OutputEvent> RemapEngine::processKey(uint32_t code, int32_t value, QString
     // 合成の入力はevdevのコードではないので、そのまま通すことはできない。
     const bool passThrough = code <= 0xFFFF;
     const auto evdevCode = static_cast<uint16_t>(code);
+    const bool isFn = m_spec && m_spec->fnCode != 0 && code == m_spec->fnCode;
 
     // 離すときは、押したときに記録した変換をそのまま巻き戻す。押している途中で
     // プロファイルが切り替わっても、修飾キーやキーが押されたまま残らない。
     if (value == 0) {
+        if (isFn)
+            m_fnHeld = false;
         if (m_held.contains(code)) {
             const HeldTranslation held = m_held.take(code);
             if (held.swallowed)
@@ -213,6 +217,17 @@ QList<OutputEvent> RemapEngine::processKey(uint32_t code, int32_t value, QString
     // 押下（value == 1）。
     const bool bound = ctrl && m_profile.bindings.contains(ctrl->id)
                        && m_profile.bindings.value(ctrl->id).kind != ActionKind::Default;
+    // Fnに割り当てがあれば、Fnはその割り当てのキーとして働き、組み合わせは使わない。
+    if (isFn)
+        m_fnHeld = !bound;
+    // Fnを押している間は、機器の定義にある組み合わせのキーを出す。プロファイルの割り当てより優先する。
+    if (m_fnHeld && ctrl && ctrl->fnOutput != 0) {
+        const auto fnOutput = static_cast<uint16_t>(ctrl->fnOutput);
+        m_held.insert(code, {false, {fnOutput}});
+        out.append({EV_KEY, fnOutput, 1});
+        appendSyn(out);
+        return out;
+    }
     if (bound || !passThrough) {
         const QList<uint16_t> codes = ctrl ? resolveControlCodes(ctrl->id) : QList<uint16_t>();
         if (codes.isEmpty()) {
@@ -237,6 +252,13 @@ QList<OutputEvent> RemapEngine::processKey(uint32_t code, int32_t value, QString
     return out;
 }
 
+// ホイールの目盛りを、スクロールではなくキーや無効として扱うかどうか。
+bool RemapEngine::wheelReplaced(const ControlSpec &ctrl) const {
+    if (m_profile.bindings.value(ctrl.id).kind == ActionKind::Disabled)
+        return true;
+    return !resolveControlCodes(ctrl.id).isEmpty();
+}
+
 QList<OutputEvent> RemapEngine::processRel(uint16_t relCode, int32_t value, QString *matchedControlId) {
     QList<OutputEvent> out;
     if (matchedControlId)
@@ -254,35 +276,26 @@ QList<OutputEvent> RemapEngine::processRel(uint16_t relCode, int32_t value, QStr
     if (matchedControlId && ctrl)
         *matchedControlId = ctrl->id;
 
-    if (ctrl && m_profile.bindings.contains(ctrl->id)) {
-        const BindingAction &action = m_profile.bindings.value(ctrl->id);
-        if (action.kind == ActionKind::Disabled)
-            return out;
-        if (action.kind == ActionKind::KeyCombo) {
-            const QList<uint16_t> codes = resolveActionCodes(action);
-            if (!codes.isEmpty()) {
-                const int ticks = std::min(std::abs(value), 8);
-                for (int t = 0; t < ticks; ++t) {
-                    for (uint16_t code : codes)
-                        out.append({EV_KEY, code, 1});
-                    appendSyn(out);
-                    for (int i = codes.size() - 1; i >= 0; --i)
-                        out.append({EV_KEY, codes[i], 0});
-                    appendSyn(out);
-                }
-                return out;
-            }
+    if (ctrl && wheelReplaced(*ctrl)) {
+        const QList<uint16_t> codes = resolveControlCodes(ctrl->id);
+        const int ticks = std::min(std::abs(value), 8);
+        for (int t = 0; t < ticks && !codes.isEmpty(); ++t) {
+            for (uint16_t code : codes)
+                out.append({EV_KEY, code, 1});
+            appendSyn(out);
+            for (int i = codes.size() - 1; i >= 0; --i)
+                out.append({EV_KEY, codes[i], 0});
+            appendSyn(out);
         }
+        return out;
     }
 
-    // 目盛り単位の軸を割り当て直しているときは、高分解能ホイールの変化量を捨てる。
+    // 目盛り単位の軸をキーに置き換えているときは、高分解能ホイールの変化量を捨てる。
     if (m_spec && relCode == REL_WHEEL_HI_RES) {
         const uint32_t hiSynthetic = value > 0 ? kCodeScrollUp : kCodeScrollDown;
-        if (const auto *hiCtrl = findControlByEvdevCode(*m_spec, m_sidePlate, hiSynthetic, m_profile.stickMode)) {
-            const auto kind = m_profile.bindings.value(hiCtrl->id).kind;
-            if (kind == ActionKind::Disabled || kind == ActionKind::KeyCombo)
-                return out;
-        }
+        const auto *hiCtrl = findControlByEvdevCode(*m_spec, m_sidePlate, hiSynthetic, m_profile.stickMode);
+        if (hiCtrl && wheelReplaced(*hiCtrl))
+            return out;
     }
 
     out.append({EV_REL, relCode, value});
@@ -300,6 +313,7 @@ QList<OutputEvent> RemapEngine::releaseAll() {
             keyReleases.append({EV_KEY, it.value().codes[i], 0});
     }
     m_held.clear();
+    m_fnHeld = false;
     if (!keyReleases.isEmpty()) {
         appendSyn(keyReleases);
         out.append(keyReleases);

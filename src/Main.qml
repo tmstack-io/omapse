@@ -75,6 +75,7 @@ ApplicationWindow {
     Shortcut { sequence: "1"; enabled: !win.typing; onActivated: backend.selectDeviceByIndex(0) }
     Shortcut { sequence: "2"; enabled: !win.typing; onActivated: backend.selectDeviceByIndex(1) }
     Shortcut { sequence: "3"; enabled: !win.typing; onActivated: backend.selectDeviceByIndex(2) }
+    Shortcut { sequence: "4"; enabled: !win.typing; onActivated: backend.selectDeviceByIndex(3) }
     Shortcut { sequence: "N"; enabled: !win.typing; onActivated: profilePane.startNewProfile() }
     Shortcut { sequence: "M"; enabled: !win.typing && backend.availableStickModes.length > 0; onActivated: backend.cycleStickMode() }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: bindingEditor.toggleCapture() }
@@ -518,7 +519,7 @@ ApplicationWindow {
 
             Repeater {
                 model: [
-                    { keys: "1 / 2 / 3", action: qsTr("Switch device") },
+                    { keys: "1 – 4", action: qsTr("Switch device") },
                     { keys: "M", action: qsTr("Cycle thumbstick mode") },
                     { keys: "N", action: qsTr("Create a new profile") },
                     { keys: "R", action: qsTr("Record a key or a shortcut") },

@@ -24,6 +24,7 @@ struct OutputEvent {
 // 入出力は持たない。押されている入力と、そのとき出したキーを覚えておくので、
 // 押している途中でプロファイルが切り替わっても、離したときには押したときと同じ
 // キーを離す。スティックの軸は、4方向と8方向のモードで向きごとのキーに変える。
+// Fnキーを持つ機器では、割り当てのないFnを押している間、機器の定義にある組み合わせのキーを出す。
 class RemapEngine {
 public:
     explicit RemapEngine(const DeviceSpec *spec = nullptr);
@@ -47,6 +48,7 @@ private:
     };
 
     QList<uint16_t> resolveControlCodes(const QString &controlId) const;
+    bool wheelReplaced(const ControlSpec &ctrl) const;
     QList<uint16_t> stickCodesFor(const QString &sector) const;
     QString stickSector() const;
     QList<OutputEvent> resetStickState();
@@ -55,6 +57,7 @@ private:
     Profile m_profile;
     QString m_sidePlate;
     QHash<uint32_t, HeldTranslation> m_held;
+    bool m_fnHeld = false; // 割り当てのないFnを押している間だけtrue
 
     // スティックの状態。
     int32_t m_stickX = 0;

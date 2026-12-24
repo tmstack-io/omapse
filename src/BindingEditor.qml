@@ -124,6 +124,17 @@ Rectangle {
                 color: theme.colors.muted
                 elide: Text.ElideRight
             }
+
+            // 機器の定義で決まっている、Fnとの組み合わせ。
+            Label {
+                objectName: "fnAction"
+                Layout.fillWidth: true
+                visible: !!(editor.control && editor.control.fnLabel)
+                text: visible ? qsTr("With Fn: %1").arg(editor.control.fnLabel) : ""
+                font.pixelSize: 12
+                color: theme.colors.muted
+                elide: Text.ElideRight
+            }
         }
 
         // アナログスティックの出力先。

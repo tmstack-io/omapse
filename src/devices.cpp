@@ -189,10 +189,163 @@ DeviceSpec makeNagaV3Pro() {
     return spec;
 }
 
+DeviceSpec makeBlackWidowV4_75() {
+    DeviceSpec spec;
+    spec.id = "blackwidow-v4-75";
+    spec.name = "Razer BlackWidow V4 75%";
+    spec.kind = "keyboard";
+    spec.vendorId = 0x1532;
+    spec.productIds = {0x02a5};
+    spec.nameMatches = {"blackwidow v4 75%"};
+    spec.configInterface = 3;
+    spec.reportInterface = 1;
+    spec.fnCode = kCodeVendorButton + 0x01;
+
+    // 日本語配列の個体で測った、スイッチの並び。幅はキー1個分を1とする。codeが0の要素は、その幅の隙間。
+    // ドライバーモードでは、本体メモリの割り当てに関係なくこのキーが届く。
+    struct Key {
+        const char *id;
+        const char *label;
+        uint32_t code;
+        double width;
+        uint32_t defaultOutput;
+        uint32_t fnOutput;
+        const char *defaultLabel = nullptr; // 既定の動作の表示。nullptrならlabelと同じ
+    };
+    const QList<QList<Key>> rows = {
+        // ローラー。マウスのホイールとして届く。本体が音量キーを送るのは通常モードだけなので、既定で同じキーを出す。
+        {{"", "", 0, 14, 0, 0},
+         {"roller_down", "Roller Down", kCodeScrollDown, 1, KEY_VOLUMEDOWN, 0, "Vol −"},
+         {"roller_up", "Roller Up", kCodeScrollUp, 1, KEY_VOLUMEUP, 0, "Vol +"}},
+        // ファンクションキーの段と、通知で届く丸ボタン2個。丸ボタンも、通常モードと同じキーを既定で出す。
+        {{"key_esc", "Esc", KEY_ESC, 1, 0, 0},
+         {"", "", 0, 0.25, 0, 0},
+         {"key_f1", "F1", KEY_F1, 1, 0, 0},
+         {"key_f2", "F2", KEY_F2, 1, 0, 0},
+         {"key_f3", "F3", KEY_F3, 1, 0, 0},
+         {"key_f4", "F4", KEY_F4, 1, 0, 0},
+         {"", "", 0, 0.25, 0, 0},
+         {"key_f5", "F5", KEY_F5, 1, 0, 0},
+         {"key_f6", "F6", KEY_F6, 1, 0, 0},
+         {"key_f7", "F7", KEY_F7, 1, 0, 0},
+         {"key_f8", "F8", KEY_F8, 1, 0, 0},
+         {"", "", 0, 0.25, 0, 0},
+         {"key_f9", "F9", KEY_F9, 1, 0, 0},
+         {"key_f10", "F10", KEY_F10, 1, 0, 0},
+         {"key_f11", "F11", KEY_F11, 1, 0, 0},
+         {"key_f12", "F12", KEY_F12, 1, 0, 0},
+         {"", "", 0, 0.25, 0, 0},
+         {"media_left", "Left Button", kCodeVendorButton + 0x55, 1, KEY_PLAYPAUSE, 0, "Play"},
+         {"media_right", "Right Button", kCodeVendorButton + 0x52, 1, KEY_MUTE, 0, "Mute"}},
+        {{"key_grave", "半/全", KEY_GRAVE, 1, 0, 0},
+         {"key_1", "1", KEY_1, 1, 0, 0},
+         {"key_2", "2", KEY_2, 1, 0, 0},
+         {"key_3", "3", KEY_3, 1, 0, 0},
+         {"key_4", "4", KEY_4, 1, 0, 0},
+         {"key_5", "5", KEY_5, 1, 0, 0},
+         {"key_6", "6", KEY_6, 1, 0, 0},
+         {"key_7", "7", KEY_7, 1, 0, 0},
+         {"key_8", "8", KEY_8, 1, 0, 0},
+         {"key_9", "9", KEY_9, 1, 0, 0},
+         {"key_0", "0", KEY_0, 1, 0, 0},
+         {"key_minus", "-", KEY_MINUS, 1, 0, 0},
+         {"key_equal", "^", KEY_EQUAL, 1, 0, 0},
+         {"key_yen", "¥", KEY_YEN, 1, 0, 0},
+         {"key_backspace", "Bksp", KEY_BACKSPACE, 1, 0, 0},
+         {"key_delete", "Del", KEY_DELETE, 1, 0, KEY_SLEEP}},
+        {{"key_tab", "Tab", KEY_TAB, 1.5, 0, 0},
+         {"key_q", "Q", KEY_Q, 1, 0, 0},
+         {"key_w", "W", KEY_W, 1, 0, 0},
+         {"key_e", "E", KEY_E, 1, 0, 0},
+         {"key_r", "R", KEY_R, 1, 0, 0},
+         {"key_t", "T", KEY_T, 1, 0, 0},
+         {"key_y", "Y", KEY_Y, 1, 0, 0},
+         {"key_u", "U", KEY_U, 1, 0, 0},
+         {"key_i", "I", KEY_I, 1, 0, 0},
+         {"key_o", "O", KEY_O, 1, 0, 0},
+         {"key_p", "P", KEY_P, 1, 0, KEY_SYSRQ},
+         {"key_leftbrace", "@", KEY_LEFTBRACE, 1, 0, 0},
+         {"key_rightbrace", "[", KEY_RIGHTBRACE, 1, 0, 0},
+         // Enterは下の段にまたがる。別に置く。
+         {"", "", 0, 1.5, 0, 0},
+         {"key_pageup", "PgUp", KEY_PAGEUP, 1, 0, KEY_HOME}},
+        {{"key_capslock", "Caps", KEY_CAPSLOCK, 1.75, 0, 0},
+         {"key_a", "A", KEY_A, 1, 0, 0},
+         {"key_s", "S", KEY_S, 1, 0, 0},
+         {"key_d", "D", KEY_D, 1, 0, 0},
+         {"key_f", "F", KEY_F, 1, 0, 0},
+         {"key_g", "G", KEY_G, 1, 0, 0},
+         {"key_h", "H", KEY_H, 1, 0, 0},
+         {"key_j", "J", KEY_J, 1, 0, 0},
+         {"key_k", "K", KEY_K, 1, 0, 0},
+         {"key_l", "L", KEY_L, 1, 0, 0},
+         {"key_semicolon", ";", KEY_SEMICOLON, 1, 0, 0},
+         {"key_apostrophe", ":", KEY_APOSTROPHE, 1, 0, 0},
+         {"key_backslash", "]", KEY_BACKSLASH, 1, 0, 0},
+         {"", "", 0, 1.25, 0, 0},
+         {"key_pagedown", "PgDn", KEY_PAGEDOWN, 1, 0, KEY_END}},
+        {{"key_leftshift", "Shift", KEY_LEFTSHIFT, 2, 0, 0},
+         {"key_z", "Z", KEY_Z, 1, 0, 0},
+         {"key_x", "X", KEY_X, 1, 0, 0},
+         {"key_c", "C", KEY_C, 1, 0, 0},
+         {"key_v", "V", KEY_V, 1, 0, 0},
+         {"key_b", "B", KEY_B, 1, 0, 0},
+         {"key_n", "N", KEY_N, 1, 0, 0},
+         {"key_m", "M", KEY_M, 1, 0, 0},
+         {"key_comma", ",", KEY_COMMA, 1, 0, 0},
+         {"key_dot", ".", KEY_DOT, 1, 0, 0},
+         {"key_slash", "/", KEY_SLASH, 1, 0, 0},
+         {"key_ro", "\\", KEY_RO, 1, 0, 0},
+         {"key_rightshift", "Shift", KEY_RIGHTSHIFT, 1, 0, 0},
+         {"key_up", "↑", KEY_UP, 1, 0, 0},
+         {"key_insert", "Ins", KEY_INSERT, 1, 0, KEY_NUMLOCK}},
+        // Fnは通知でしか届かない。
+        {{"key_leftctrl", "Ctrl", KEY_LEFTCTRL, 1.25, 0, 0},
+         {"key_leftmeta", "Super", KEY_LEFTMETA, 1.25, 0, 0},
+         {"key_leftalt", "Alt", KEY_LEFTALT, 1.25, 0, 0},
+         {"key_muhenkan", "無変換", KEY_MUHENKAN, 1, 0, 0},
+         {"key_space", "Space", KEY_SPACE, 3.25, 0, 0},
+         {"key_henkan", "変換", KEY_HENKAN, 1, 0, 0},
+         {"key_katakanahiragana", "かな", KEY_KATAKANAHIRAGANA, 1, 0, 0},
+         {"key_rightalt", "Alt", KEY_RIGHTALT, 1, 0, 0},
+         {"fn", "Fn", kCodeVendorButton + 0x01, 1, 0, 0},
+         {"key_rightctrl", "Ctrl", KEY_RIGHTCTRL, 1, 0, 0},
+         {"key_left", "←", KEY_LEFT, 1, 0, 0},
+         {"key_down", "↓", KEY_DOWN, 1, 0, 0},
+         {"key_right", "→", KEY_RIGHT, 1, 0, 0}},
+    };
+
+    // 図は横16個分、縦8.1個分。段の上端は、ローラーの段とファンクションキーの段の後ろに隙間を空ける。
+    const double unitW = 0.06;
+    const double unitH = 1.0 / 8.1;
+    const double left = 0.02;
+    const double rowTops[7] = {0.35, 1.45, 2.75, 3.75, 4.75, 5.75, 6.75};
+    const double gapW = 0.005;
+    const double gapH = 0.012;
+    for (int row = 0; row < rows.size(); ++row) {
+        double column = 0;
+        for (const Key &key : rows[row]) {
+            if (key.code != 0) {
+                spec.controls.append({QString::fromLatin1(key.id), QString::fromUtf8(key.label),
+                                      QString::fromUtf8(key.defaultLabel ? key.defaultLabel : key.label), "grid", key.code,
+                                      "", "", left + column * unitW, rowTops[row] * unitH, key.width * unitW - gapW,
+                                      unitH - gapH, key.defaultOutput, key.fnOutput});
+            }
+            column += key.width;
+        }
+    }
+    // 2段にまたがるEnter。
+    spec.controls.append({"key_enter", "Enter", "Enter", "grid", KEY_ENTER, "", "", left + 13.75 * unitW,
+                          rowTops[3] * unitH, 1.25 * unitW - gapW, 2 * unitH - gapH});
+
+    return spec;
+}
+
 } // namespace
 
 const QList<DeviceSpec> &supportedDevices() {
-    static const QList<DeviceSpec> devices{makeTartarusV2Pro(), makeViperV3Pro(), makeNagaV3Pro()};
+    static const QList<DeviceSpec> devices{makeTartarusV2Pro(), makeViperV3Pro(), makeNagaV3Pro(),
+                                           makeBlackWidowV4_75()};
     return devices;
 }
 
@@ -325,6 +478,19 @@ const QList<KeyToken> &knownKeyTokens() {
         add("KEY_LEFTSHIFT", "Left Shift", KEY_LEFTSHIFT, Qt::Key_Shift);
         add("KEY_LEFTALT", "Left Alt", KEY_LEFTALT, Qt::Key_Alt);
         add("KEY_LEFTMETA", "Super", KEY_LEFTMETA, Qt::Key_Meta);
+        // 左右を区別できないので、右側の修飾キーは一覧から選ぶ。
+        add("KEY_RIGHTCTRL", "Right Ctrl", KEY_RIGHTCTRL, 0);
+        add("KEY_RIGHTSHIFT", "Right Shift", KEY_RIGHTSHIFT, 0);
+        add("KEY_RIGHTALT", "Right Alt", KEY_RIGHTALT, 0);
+        add("KEY_SYSRQ", "Print Screen", KEY_SYSRQ, Qt::Key_Print);
+        add("KEY_NUMLOCK", "Num Lock", KEY_NUMLOCK, Qt::Key_NumLock);
+        add("KEY_SLEEP", "Sleep", KEY_SLEEP, Qt::Key_Sleep);
+        // 日本語配列のキー。
+        add("KEY_YEN", "Yen", KEY_YEN, 0);
+        add("KEY_RO", "Ro", KEY_RO, 0);
+        add("KEY_MUHENKAN", "Muhenkan", KEY_MUHENKAN, Qt::Key_Muhenkan);
+        add("KEY_HENKAN", "Henkan", KEY_HENKAN, Qt::Key_Henkan);
+        add("KEY_KATAKANAHIRAGANA", "Kana", KEY_KATAKANAHIRAGANA, Qt::Key_Hiragana_Katakana);
 
         add("BTN_LEFT", "Mouse Left", BTN_LEFT, 0);
         add("BTN_RIGHT", "Mouse Right", BTN_RIGHT, 0);
@@ -361,6 +527,14 @@ const KeyToken *findKeyByQtKey(int qtKey) {
         qtKey = Qt::Key_Tab;
     for (const auto &k : knownKeyTokens()) {
         if (k.qtKey == qtKey)
+            return &k;
+    }
+    return nullptr;
+}
+
+const KeyToken *findKeyByEvdevCode(uint32_t evdevCode) {
+    for (const auto &k : knownKeyTokens()) {
+        if (k.evdevCode == evdevCode)
             return &k;
     }
     return nullptr;

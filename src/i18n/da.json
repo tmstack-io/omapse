@@ -88,5 +88,6 @@
   "Unrotated": "Ikke roteret",
   "Use this profile": "Brug denne profil",
   "Used when no other profile matches the focused app.": "Bruges, når ingen anden profil passer til den fokuserede app.",
-  "Window class, e.g. steam_app_*": "Vinduesklasse, f.eks. steam_app_*"
+  "Window class, e.g. steam_app_*": "Vinduesklasse, f.eks. steam_app_*",
+  "With Fn: %1": "Med Fn: %1"
 }

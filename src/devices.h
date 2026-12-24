@@ -47,12 +47,14 @@ struct ControlSpec {
     double h = 0.1;
     // 割り当てがないときに出すevdevのキー。0なら、evdevのキーやボタンはそのまま通し、合成の入力は何も出さない。
     uint32_t defaultOutput = 0;
+    // Fnを押している間に出すevdevのキー。0なら、Fnを押していても変わらない。
+    uint32_t fnOutput = 0;
 };
 
 struct DeviceSpec {
     QString id;
     QString name;
-    QString kind; // "keypad"か"mouse"
+    QString kind; // "keypad"・"mouse"・"keyboard"
     uint16_t vendorId = 0x1532;
     QList<uint16_t> productIds;
     // productIdsのうち無線レシーバーの番号。レシーバーがあっても、本体の電源が入っているとは限らない。
@@ -65,6 +67,8 @@ struct DeviceSpec {
     int configInterface = -1;   ///< デバイスモードなどの設定命令を送る先
     int reportInterface = -1;   ///< 通知（レポート番号04のボタン、05の接続状態）が届く先
     int rawMouseInterface = -1; ///< チルトの状態が載る、マウス用の生のレポートが届く先
+    /// Fnキーの入力コード。0ならFnキーを持たない。割り当てのないFnを押している間は、各入力のfnOutputが出る。
+    uint32_t fnCode = 0;
     QList<ControlSpec> controls;
 };
 
@@ -86,6 +90,8 @@ const ControlSpec *findControlByEvdevCode(const DeviceSpec &spec, const QString 
 const QList<KeyToken> &knownKeyTokens();
 const KeyToken *findKeyByToken(const QString &token);
 const KeyToken *findKeyByQtKey(int qtKey);
+/// evdevのコードからキーを探す。一覧になければnullptr。
+const KeyToken *findKeyByEvdevCode(uint32_t evdevCode);
 uint32_t modifierTokenToEvdev(const QString &modifier);
 QString formatKeyCombo(const QStringList &modifiers, const QString &keyToken);
 

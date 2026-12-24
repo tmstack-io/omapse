@@ -88,5 +88,6 @@
   "Unrotated": "Unrotated",
   "Use this profile": "Use this profile",
   "Used when no other profile matches the focused app.": "Used when no other profile matches the focused app.",
-  "Window class, e.g. steam_app_*": "Window class, e.g. steam_app_*"
+  "Window class, e.g. steam_app_*": "Window class, e.g. steam_app_*",
+  "With Fn: %1": "With Fn: %1"
 }

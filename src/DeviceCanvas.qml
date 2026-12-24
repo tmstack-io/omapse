@@ -42,8 +42,11 @@ Item {
         border.width: 1
     }
 
+    // キーボードはキーが小さいので、キーの最小の大きさを設けず、文字も1つだけ出す。
+    readonly property bool keyboard: deviceId === "blackwidow-v4-75"
+
     // 機器ごとの縦横比を保ったまま、空いている領域いっぱいに広げる。
-    readonly property real targetAspect: deviceId === "viper-v3-pro" ? 1.18 : 1.48
+    readonly property real targetAspect: keyboard ? 2.06 : deviceId === "viper-v3-pro" ? 1.18 : 1.48
     readonly property real stageWidth: Math.max(240, Math.min(width, height * targetAspect))
 
     Item {
@@ -131,6 +134,11 @@ Item {
             }
         }
 
+        Panel {
+            visible: root.keyboard
+            anchors.fill: parent
+        }
+
         Repeater {
             model: root.controlsModel
             delegate: Rectangle {
@@ -148,11 +156,15 @@ Item {
                                            : isSelected ? theme.accentForeground
                                            : theme.foreground
                 readonly property color faintInk: isPressed || isSelected ? ink : theme.colors.muted
+                // キーボードでは、割り当てを変えたキーにだけ、元のキーの名前を小さく添える。
+                readonly property bool showsName: !isAnalog && (!root.keyboard || (isRemapped && height >= 44))
+                // キーボードの狭いキーでは、長い割り当てを2行に折り返して収める。
+                readonly property bool wrapsBinding: root.keyboard && isRemapped && !isDisabled
 
                 x: stage.width * modelData.x
                 y: stage.height * modelData.y
-                width: Math.max(36, stage.width * modelData.w)
-                height: Math.max(30, stage.height * modelData.h)
+                width: root.keyboard ? stage.width * modelData.w : Math.max(36, stage.width * modelData.w)
+                height: root.keyboard ? stage.height * modelData.h : Math.max(30, stage.height * modelData.h)
                 radius: isAnalog ? Math.min(width, height) / 2 : Math.max(3, Math.min(6, theme.radius))
 
                 color: isPressed ? theme.foreground
@@ -168,7 +180,7 @@ Item {
                             : root.line
 
                 Label {
-                    visible: !keyCap.isAnalog
+                    visible: keyCap.showsName
                     anchors.left: parent.left
                     anchors.top: parent.top
                     anchors.leftMargin: 5
@@ -182,14 +194,18 @@ Item {
 
                 Label {
                     anchors.centerIn: parent
-                    anchors.verticalCenterOffset: keyCap.isAnalog ? 0 : 5
-                    width: parent.width - 8
+                    anchors.verticalCenterOffset: keyCap.showsName ? 5 : 0
+                    width: parent.width - (root.keyboard ? 4 : 8)
                     // 無効にした入力は、標準の動作に取り消し線を引いて示す。
                     text: keyCap.isDisabled ? keyCap.modelData.defaultLabel : keyCap.modelData.bindingText
                     font.pixelSize: keyCap.width < 58 ? 10 : 12
                     // 長い割り当ては、切る前にまず文字を小さくして収める。
-                    fontSizeMode: Text.HorizontalFit
+                    fontSizeMode: keyCap.wrapsBinding ? Text.Fit : Text.HorizontalFit
                     minimumPixelSize: 8
+                    height: keyCap.wrapsBinding ? parent.height - (keyCap.showsName ? 16 : 4) : implicitHeight
+                    verticalAlignment: Text.AlignVCenter
+                    wrapMode: keyCap.wrapsBinding ? Text.WrapAtWordBoundaryOrAnywhere : Text.NoWrap
+                    maximumLineCount: 2
                     font.bold: !keyCap.isDisabled
                     font.strikeout: keyCap.isDisabled
                     color: keyCap.isDisabled && !keyCap.isSelected && !keyCap.isPressed ? theme.colors.muted : keyCap.ink

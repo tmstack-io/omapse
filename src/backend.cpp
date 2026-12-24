@@ -267,6 +267,9 @@ QVariantMap Backend::selectedControl() const {
     map.insert("modifiers", action.modifiers);
     map.insert("key", action.key);
     map.insert("bindingText", action.kind == ActionKind::Default ? ctrl->defaultLabel : action.displayText());
+    // Fnを押している間に出るキー。組み合わせを持たない入力では空。
+    const KeyToken *fnKey = ctrl->fnOutput != 0 ? findKeyByEvdevCode(ctrl->fnOutput) : nullptr;
+    map.insert("fnLabel", fnKey ? fnKey->label : QString());
     return map;
 }
 

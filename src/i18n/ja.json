@@ -85,5 +85,6 @@
   "Unrotated": "回転前",
   "Use this profile": "このプロファイルを使う",
   "Used when no other profile matches the focused app.": "フォーカス中のアプリに合うプロファイルがほかにないときに使われます。",
-  "Window class, e.g. steam_app_*": "ウィンドウクラス（例: steam_app_*）"
+  "Window class, e.g. steam_app_*": "ウィンドウクラス（例: steam_app_*）",
+  "With Fn: %1": "Fnを押している間: %1"
 }
