@@ -2,9 +2,12 @@
 
 #include "razerreport.h"
 
+#include <QList>
+#include <QPair>
 #include <QString>
 
 #include <cstdint>
+#include <optional>
 
 namespace razermap {
 
@@ -34,5 +37,22 @@ RazerCommand stickDirectionCommand(bool rotated);
 
 /// スティックの出力先を書く命令。rightなら右スティック、そうでなければ左スティックの軸として届く。
 RazerCommand stickOutputCommand(bool right);
+
+/// マウスのDPIのステージ一覧。機器は、有効なステージのDPIで動く。
+struct DpiStages {
+    QList<QPair<uint16_t, uint16_t>> stages; ///< ステージごとの横と縦のDPI
+    int active = 0;                          ///< 有効なステージ。0から数える
+
+    bool operator==(const DpiStages &other) const { return stages == other.stages && active == other.active; }
+};
+
+/// 機器が実際に使っているDPIのステージ一覧を読む命令。
+RazerCommand dpiStagesQuery();
+
+/// dpiStagesQueryの応答の引数を読む。形が合わなければ空を返す。
+std::optional<DpiStages> parseDpiStages(const QByteArray &arguments);
+
+/// DPIのステージ一覧を書く命令。機器はすぐに有効なステージのDPIへ切り替わる。
+RazerCommand dpiStagesCommand(const DpiStages &stages);
 
 } // namespace razermap

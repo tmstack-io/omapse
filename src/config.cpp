@@ -11,6 +11,8 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 
+#include <algorithm>
+
 namespace razermap {
 
 QString actionKindToString(ActionKind kind) {
@@ -104,6 +106,13 @@ QJsonObject Profile::toJson() const {
         obj.insert("analogStick", analogStick);
     if (stickRotated)
         obj.insert("stickRotated", true);
+    if (!dpiStages.isEmpty()) {
+        QJsonArray stages;
+        for (const int dpi : dpiStages)
+            stages.append(dpi);
+        obj.insert("dpiStages", stages);
+        obj.insert("dpiStage", dpiStage);
+    }
     QJsonArray rules;
     for (const QString &r : appRules) {
         if (!r.trimmed().isEmpty())
@@ -130,6 +139,13 @@ Profile Profile::fromJson(const QJsonObject &obj) {
     const QString stick = obj.value("analogStick").toString("left");
     profile.analogStick = (stick == "right") ? QString("right") : QString("left");
     profile.stickRotated = obj.value("stickRotated").toBool();
+    for (const auto &v : obj.value("dpiStages").toArray()) {
+        const int dpi = v.toInt();
+        if (dpi >= kDpiMin && dpi <= 0xFFFF && !profile.dpiStages.contains(dpi) && profile.dpiStages.size() < kMaxDpiStages)
+            profile.dpiStages.append(dpi);
+    }
+    std::sort(profile.dpiStages.begin(), profile.dpiStages.end());
+    profile.dpiStage = qBound(0, obj.value("dpiStage").toInt(), qMax(0, int(profile.dpiStages.size()) - 1));
     for (const auto &v : obj.value("appRules").toArray()) {
         const QString rule = v.toString().trimmed();
         if (!rule.isEmpty())

@@ -26,6 +26,9 @@ class Backend : public QObject {
     Q_PROPERTY(bool activeStickRotated READ activeStickRotated NOTIFY stateChanged)
     Q_PROPERTY(QStringList availableStickModes READ availableStickModes NOTIFY stateChanged)
     Q_PROPERTY(bool autoSwitch READ autoSwitch NOTIFY stateChanged)
+    Q_PROPERTY(int dpiMax READ dpiMax NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList dpiStages READ dpiStages NOTIFY stateChanged)
+    Q_PROPERTY(int dpiStage READ dpiStage NOTIFY stateChanged)
 
     Q_PROPERTY(QVariantList profiles READ profiles NOTIFY stateChanged)
     Q_PROPERTY(QString editProfileId READ editProfileId NOTIFY stateChanged)
@@ -39,7 +42,7 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantMap selectedControl READ selectedControl NOTIFY stateChanged)
     Q_PROPERTY(QString activeControlId READ activeControlId NOTIFY activityChanged)
 
-    Q_PROPERTY(QVariantList keyOptions READ keyOptions CONSTANT)
+    Q_PROPERTY(QVariantList keyOptions READ keyOptions NOTIFY stateChanged)
 
     Q_PROPERTY(QString activeWindowClass READ activeWindowClass NOTIFY windowChanged)
     Q_PROPERTY(bool hyprlandConnected READ hyprlandConnected NOTIFY windowChanged)
@@ -65,6 +68,11 @@ public:
     bool activeStickRotated() const;
     QStringList availableStickModes() const;
     bool autoSwitch() const;
+    /// 選んでいる機器に設定できるDPIの上限。DPIを切り替えられない機器では0。
+    int dpiMax() const;
+    /// 編集中のプロファイルのDPIのステージ（低い順）と、有効なステージの位置。
+    QVariantList dpiStages() const;
+    int dpiStage() const;
 
     QVariantList profiles() const;
     /// 画面で編集しているプロファイル。フォーカス中のウィンドウが変わっても変わらない。
@@ -104,6 +112,12 @@ public:
     /// 編集中のプロファイルで、スティックの向きを回転後にするかどうかを決める。
     Q_INVOKABLE void setStickRotated(bool rotated);
     Q_INVOKABLE void setAutoSwitch(bool enabled);
+    /// 編集中のプロファイルにDPIのステージを足す。範囲外、重複、上限の個数を超える場合は足さずにfalseを返す。
+    Q_INVOKABLE bool addDpiStage(int dpi);
+    /// ステージを消す。最後の1つは消さない。
+    Q_INVOKABLE void removeDpiStage(int index);
+    /// 有効なステージを選ぶ。
+    Q_INVOKABLE void selectDpiStage(int index);
 
     /// 編集するプロファイルを選ぶ。使用中のプロファイルは変えない。
     Q_INVOKABLE void selectProfile(const QString &profileId);
@@ -122,6 +136,11 @@ public:
     Q_INVOKABLE void setBindingKeyCombo(const QStringList &modifiers, const QString &keyToken);
     Q_INVOKABLE bool captureQtKey(int qtKey, int qtModifiers);
     Q_INVOKABLE void resetProfileBindings();
+
+    /// DPIを切り替える入力（kCodeDpi…）が押されたときに、その機器で使用中のプロファイルの有効なステージを変える。
+    void handleDpiAction(const QString &deviceId, uint32_t action);
+    /// ステージを持たないプロファイルに、機器が持っていたステージを取り込む。activeはstagesの中の位置。
+    void importDpiStages(const QString &deviceId, const QString &profileId, const QList<int> &stages, int active);
 
     Q_INVOKABLE void toggleRemapper();
     bool startRemapper();

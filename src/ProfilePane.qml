@@ -241,6 +241,97 @@ Rectangle {
             }
         }
 
+        SectionLabel {
+            visible: backend.dpiMax > 0
+            text: qsTr("DPI stages")
+        }
+
+        Label {
+            Layout.fillWidth: true
+            visible: backend.dpiMax > 0 && backend.dpiStages.length === 0
+            text: qsTr("Taken from the mouse the first time this profile is used.")
+            wrapMode: Text.Wrap
+            font.pixelSize: 12
+            color: theme.colors.muted
+        }
+
+        // 押したステージが有効になる。×で消す。
+        Flow {
+            Layout.fillWidth: true
+            visible: backend.dpiMax > 0 && backend.dpiStages.length > 0
+            spacing: 6
+
+            Repeater {
+                model: backend.dpiStages
+                delegate: Rectangle {
+                    id: stageChip
+                    required property int modelData
+                    required property int index
+                    readonly property bool current: index === backend.dpiStage
+                    objectName: "dpi_" + modelData
+                    width: stageRow.implicitWidth + 16
+                    height: 24
+                    radius: Math.min(theme.radius, 12)
+                    color: current ? theme.accent : stageMouse.containsMouse ? pane.hover : "transparent"
+                    border.width: 1
+                    border.color: current ? theme.accent : pane.line
+
+                    MouseArea {
+                        id: stageMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: backend.selectDpiStage(stageChip.index)
+                    }
+
+                    Row {
+                        id: stageRow
+                        anchors.centerIn: parent
+                        spacing: 6
+
+                        Label {
+                            text: stageChip.modelData
+                            font.pixelSize: 12
+                            font.bold: stageChip.current
+                            color: stageChip.current ? theme.accentForeground : theme.foreground
+                        }
+
+                        Label {
+                            objectName: "remove"
+                            visible: backend.dpiStages.length > 1
+                            text: "×"
+                            font.pixelSize: 12
+                            color: stageChip.current ? theme.accentForeground : theme.colors.muted
+
+                            MouseArea {
+                                anchors.fill: parent
+                                anchors.margins: -5
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: backend.removeDpiStage(stageChip.index)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        InputBox {
+            id: dpiBox
+            objectName: "dpiBox"
+            Layout.fillWidth: true
+            visible: backend.dpiMax > 0 && backend.dpiStages.length < 5
+            placeholder: qsTr("Add a DPI (%1–%2)").arg(100).arg(backend.dpiMax)
+            // 足せなかった値は、欄に残して見えるようにする。
+            onAccepted: {
+                if (backend.addDpiStage(parseInt(text)))
+                    text = ""
+            }
+            onCanceled: {
+                text = ""
+                stopEditing()
+            }
+        }
+
         ActionButton {
             objectName: "useProfileButton"
             Layout.fillWidth: true

@@ -73,9 +73,23 @@ QList<uint16_t> RemapEngine::resolveControlCodes(const QString &controlId) const
             return resolveActionCodes(action);
     }
     const ControlSpec *ctrl = m_spec ? findControl(*m_spec, controlId) : nullptr;
-    if (ctrl && ctrl->defaultOutput != 0)
+    if (ctrl && ctrl->defaultOutput != 0 && ctrl->defaultOutput <= 0xFFFF)
         return {static_cast<uint16_t>(ctrl->defaultOutput)};
     return {};
+}
+
+// その入力の動作が機器の設定を変えるもの（DPIの切り替え）なら、その動作。キーや無効なら0。
+uint32_t RemapEngine::deviceActionFor(const QString &controlId) const {
+    uint32_t code = 0;
+    const BindingAction action = m_profile.bindings.value(controlId);
+    if (action.kind == ActionKind::KeyCombo) {
+        const KeyToken *token = findKeyByToken(action.key);
+        code = token ? token->evdevCode : 0;
+    } else if (action.kind == ActionKind::Default) {
+        const ControlSpec *ctrl = m_spec ? findControl(*m_spec, controlId) : nullptr;
+        code = ctrl ? ctrl->defaultOutput : 0;
+    }
+    return code > 0xFFFF ? code : 0;
 }
 
 // いまの軸の値が指す向き。倒していなければ空。
@@ -164,8 +178,11 @@ QList<OutputEvent> RemapEngine::resetStickState() {
     return out;
 }
 
-QList<OutputEvent> RemapEngine::processKey(uint32_t code, int32_t value, QString *matchedControlId) {
+QList<OutputEvent> RemapEngine::processKey(uint32_t code, int32_t value, QString *matchedControlId,
+                                           uint32_t *deviceAction) {
     QList<OutputEvent> out;
+    if (deviceAction)
+        *deviceAction = 0;
 
     const ControlSpec *ctrl = m_spec ? findControlByEvdevCode(*m_spec, m_sidePlate, code, m_profile.stickMode) : nullptr;
     if (matchedControlId)
@@ -228,6 +245,13 @@ QList<OutputEvent> RemapEngine::processKey(uint32_t code, int32_t value, QString
         appendSyn(out);
         return out;
     }
+    // DPIの切り替えは、キーを出さずに呼び出し側へ知らせる。離すときには何もしない。
+    if (const uint32_t action = ctrl ? deviceActionFor(ctrl->id) : 0) {
+        m_held.insert(code, {true, {}});
+        if (deviceAction)
+            *deviceAction = action;
+        return out;
+    }
     if (bound || !passThrough) {
         const QList<uint16_t> codes = ctrl ? resolveControlCodes(ctrl->id) : QList<uint16_t>();
         if (codes.isEmpty()) {
@@ -254,15 +278,18 @@ QList<OutputEvent> RemapEngine::processKey(uint32_t code, int32_t value, QString
 
 // ホイールの目盛りを、スクロールではなくキーや無効として扱うかどうか。
 bool RemapEngine::wheelReplaced(const ControlSpec &ctrl) const {
-    if (m_profile.bindings.value(ctrl.id).kind == ActionKind::Disabled)
+    if (m_profile.bindings.value(ctrl.id).kind == ActionKind::Disabled || deviceActionFor(ctrl.id) != 0)
         return true;
     return !resolveControlCodes(ctrl.id).isEmpty();
 }
 
-QList<OutputEvent> RemapEngine::processRel(uint16_t relCode, int32_t value, QString *matchedControlId) {
+QList<OutputEvent> RemapEngine::processRel(uint16_t relCode, int32_t value, QString *matchedControlId,
+                                           uint32_t *deviceAction) {
     QList<OutputEvent> out;
     if (matchedControlId)
         matchedControlId->clear();
+    if (deviceAction)
+        *deviceAction = 0;
 
     uint32_t syntheticCode = 0;
     if (relCode == REL_WHEEL && value > 0)
@@ -277,6 +304,11 @@ QList<OutputEvent> RemapEngine::processRel(uint16_t relCode, int32_t value, QStr
         *matchedControlId = ctrl->id;
 
     if (ctrl && wheelReplaced(*ctrl)) {
+        if (const uint32_t action = deviceActionFor(ctrl->id)) {
+            if (deviceAction)
+                *deviceAction = action;
+            return out;
+        }
         const QList<uint16_t> codes = resolveControlCodes(ctrl->id);
         const int ticks = std::min(std::abs(value), 8);
         for (int t = 0; t < ticks && !codes.isEmpty(); ++t) {

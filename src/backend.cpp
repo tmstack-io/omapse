@@ -6,6 +6,8 @@
 #include <QRegularExpression>
 #include <QUuid>
 
+#include <algorithm>
+
 using namespace razermap;
 
 namespace {
@@ -67,6 +69,8 @@ Backend::Backend(const QString &configPath, bool enableHardware, QObject *parent
         emit engineChanged();
     });
     connect(&m_runner, &EvdevRunner::errorChanged, this, &Backend::engineChanged);
+    connect(&m_runner, &EvdevRunner::dpiActionRequested, this, &Backend::handleDpiAction);
+    connect(&m_runner, &EvdevRunner::dpiStagesRead, this, &Backend::importDpiStages);
     connect(&m_runner, &EvdevRunner::controlActivity, this,
             [this](const QString &deviceId, const QString &controlId, bool pressed) {
                 if (deviceId != m_selectedDeviceId)
@@ -163,6 +167,27 @@ QStringList Backend::availableStickModes() const {
 
 bool Backend::autoSwitch() const {
     return m_config.devices.value(m_selectedDeviceId).autoSwitch;
+}
+
+int Backend::dpiMax() const {
+    const auto *spec = findDeviceSpec(m_selectedDeviceId);
+    return spec ? spec->dpiMax : 0;
+}
+
+QVariantList Backend::dpiStages() const {
+    QVariantList out;
+    const auto dc = m_config.devices.value(m_selectedDeviceId);
+    if (const Profile *p = dc.findProfile(editProfileId())) {
+        for (const int dpi : p->dpiStages)
+            out.append(dpi);
+    }
+    return out;
+}
+
+int Backend::dpiStage() const {
+    const auto dc = m_config.devices.value(m_selectedDeviceId);
+    const Profile *p = dc.findProfile(editProfileId());
+    return p ? p->dpiStage : 0;
 }
 
 QVariantList Backend::profiles() const {
@@ -275,7 +300,11 @@ QVariantMap Backend::selectedControl() const {
 
 QVariantList Backend::keyOptions() const {
     QVariantList out;
+    const bool hasDpi = dpiMax() > 0;
     for (const auto &tok : knownKeyTokens()) {
+        // DPIを切り替える動作は、切り替えられる機器でだけ選べる。
+        if (tok.evdevCode > 0xFFFF && !hasDpi)
+            continue;
         QVariantMap row;
         row.insert("token", tok.token);
         row.insert("label", tok.label);
@@ -449,6 +478,88 @@ void Backend::setAutoSwitch(bool enabled) {
     emit stateChanged();
 }
 
+bool Backend::addDpiStage(int dpi) {
+    auto &dc = m_config.devices[m_selectedDeviceId];
+    Profile *p = dc.findProfile(editProfileId());
+    if (!p || dpi < kDpiMin || dpi > dpiMax() || p->dpiStages.contains(dpi) || p->dpiStages.size() >= kMaxDpiStages)
+        return false;
+    // 低い順に並べ直しても、有効なステージは同じDPIのままにする。
+    const int current = p->dpiStages.value(p->dpiStage, dpi);
+    p->dpiStages.append(dpi);
+    std::sort(p->dpiStages.begin(), p->dpiStages.end());
+    p->dpiStage = p->dpiStages.indexOf(current);
+    persist();
+    pushRunnerConfig();
+    emit stateChanged();
+    return true;
+}
+
+void Backend::removeDpiStage(int index) {
+    auto &dc = m_config.devices[m_selectedDeviceId];
+    Profile *p = dc.findProfile(editProfileId());
+    if (!p || index < 0 || index >= p->dpiStages.size() || p->dpiStages.size() == 1)
+        return;
+    p->dpiStages.removeAt(index);
+    if (index < p->dpiStage || p->dpiStage >= p->dpiStages.size())
+        --p->dpiStage;
+    persist();
+    pushRunnerConfig();
+    emit stateChanged();
+}
+
+void Backend::selectDpiStage(int index) {
+    auto &dc = m_config.devices[m_selectedDeviceId];
+    Profile *p = dc.findProfile(editProfileId());
+    if (!p || index < 0 || index >= p->dpiStages.size() || p->dpiStage == index)
+        return;
+    p->dpiStage = index;
+    persist();
+    pushRunnerConfig();
+    emit stateChanged();
+}
+
+void Backend::handleDpiAction(const QString &deviceId, uint32_t action) {
+    auto &dc = m_config.devices[deviceId];
+    Profile *p = dc.findProfile(m_effectiveProfiles.value(deviceId, dc.activeProfileId));
+    const int count = p ? int(p->dpiStages.size()) : 0;
+    if (count == 0)
+        return;
+    int next = p->dpiStage;
+    if (action == kCodeDpiNext)
+        next = (next + 1) % count;
+    else if (action == kCodeDpiUp)
+        next = qMin(next + 1, count - 1);
+    else if (action == kCodeDpiDown)
+        next = qMax(next - 1, 0);
+    if (next == p->dpiStage)
+        return;
+    p->dpiStage = next;
+    persist();
+    pushRunnerConfig();
+    emit stateChanged();
+}
+
+void Backend::importDpiStages(const QString &deviceId, const QString &profileId, const QList<int> &stages, int active) {
+    const auto *spec = findDeviceSpec(deviceId);
+    Profile *p = m_config.devices[deviceId].findProfile(profileId);
+    // ユーザーが先にステージを足していたら、取り込まない。
+    if (!spec || !p || !p->dpiStages.isEmpty())
+        return;
+    QList<int> imported;
+    for (const int dpi : stages) {
+        if (dpi >= kDpiMin && dpi <= spec->dpiMax && !imported.contains(dpi) && imported.size() < kMaxDpiStages)
+            imported.append(dpi);
+    }
+    if (imported.isEmpty())
+        return;
+    std::sort(imported.begin(), imported.end());
+    p->dpiStages = imported;
+    p->dpiStage = qMax(0, int(imported.indexOf(stages.value(active))));
+    persist();
+    pushRunnerConfig();
+    emit stateChanged();
+}
+
 void Backend::selectProfile(const QString &profileId) {
     const auto dc = m_config.devices.value(m_selectedDeviceId);
     if (!dc.findProfile(profileId) || editProfileId() == profileId)
@@ -606,6 +717,9 @@ void Backend::setBindingKeyCombo(const QStringList &modifiers, const QString &ke
             action.modifiers.append(mod);
     }
     action.key = keyToken;
+    // DPIを切り替える動作は、修飾キーと組み合わせない。
+    if (const KeyToken *token = findKeyByToken(keyToken); token && token->evdevCode > 0xFFFF)
+        action.modifiers.clear();
     if (action.modifiers.isEmpty() && action.key.isEmpty())
         return;
     p->bindings.insert(m_selectedControlId, action);

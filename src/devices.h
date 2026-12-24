@@ -27,6 +27,13 @@ constexpr uint32_t kCodeStickDownRight = 0x10014;
 constexpr uint32_t kCodeStickAnalog = 0x10015;
 // ドライバーモードの機器が通知（レポート番号04）で送るボタン。下位8ビットが機器の送る番号。
 constexpr uint32_t kCodeVendorButton = 0x20000;
+// キーを出す代わりに機器のDPIを切り替える動作。割り当て先と、既定の動作（defaultOutput）に使う。
+constexpr uint32_t kCodeDpiNext = 0x30001; // 次のステージ。最後の次は最初に戻る
+constexpr uint32_t kCodeDpiUp = 0x30002;   // 1つ上のステージ
+constexpr uint32_t kCodeDpiDown = 0x30003; // 1つ下のステージ
+
+constexpr int kDpiMin = 100;
+constexpr int kMaxDpiStages = 5;
 
 constexpr uint16_t kRazerVendorId = 0x1532;
 // Mouse Dock Proは、つながっているマウスの入力を自分の製品番号で出す。
@@ -45,7 +52,8 @@ struct ControlSpec {
     double y = 0.0;
     double w = 0.1;
     double h = 0.1;
-    // 割り当てがないときに出すevdevのキー。0なら、evdevのキーやボタンはそのまま通し、合成の入力は何も出さない。
+    // 割り当てがないときに出すevdevのキーか、DPIを切り替える動作。0なら、evdevのキーやボタンはそのまま通し、
+    // 合成の入力は何も出さない。
     uint32_t defaultOutput = 0;
     // Fnを押している間に出すevdevのキー。0なら、Fnを押していても変わらない。
     uint32_t fnOutput = 0;
@@ -67,15 +75,17 @@ struct DeviceSpec {
     int configInterface = -1;   ///< デバイスモードなどの設定命令を送る先
     int reportInterface = -1;   ///< 通知（レポート番号04のボタン、05の接続状態）が届く先
     int rawMouseInterface = -1; ///< チルトの状態が載る、マウス用の生のレポートが届く先
+    /// 設定できるDPIの上限。0なら、DPIを切り替えられない機器。
+    int dpiMax = 0;
     /// Fnキーの入力コード。0ならFnキーを持たない。割り当てのないFnを押している間は、各入力のfnOutputが出る。
     uint32_t fnCode = 0;
     QList<ControlSpec> controls;
 };
 
 struct KeyToken {
-    QString token;    // evdevのキーの名前。例: "KEY_C"、"BTN_MIDDLE"
+    QString token;    // evdevのキーの名前。例: "KEY_C"、"BTN_MIDDLE"。DPIを切り替える動作は"DPI_NEXT"など
     QString label;    // 画面に出す名前。例: "C"、"Mouse Middle"
-    uint32_t evdevCode = 0;
+    uint32_t evdevCode = 0; // evdevのコード。DPIを切り替える動作はkCodeDpi…
     int qtKey = 0;
 };
 

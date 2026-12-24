@@ -510,8 +510,10 @@ void EvdevRunner::updateTargets() {
                 sources.append({path, dev.deviceId, SourceKind::VendorReport});
             if (const QString path = dev.hidrawPaths.value(spec->rawMouseInterface); usable(path))
                 sources.append({path, dev.deviceId, SourceKind::RawMouse});
-            if (const QString path = dev.hidrawPaths.value(spec->configInterface); usable(path))
-                controls.append({dev.deviceId, path, hasStick, profile.analogStick == "right", profile.stickRotated});
+            if (const QString path = dev.hidrawPaths.value(spec->configInterface); usable(path)) {
+                controls.append({dev.deviceId, path, hasStick, profile.analogStick == "right", profile.stickRotated,
+                                 spec->dpiMax, profile.id, profile.dpiStages, profile.dpiStage});
+            }
         }
         if (sources == m_sources && controls == m_controls)
             return;
@@ -645,6 +647,9 @@ void EvdevRunner::workerLoop() {
     QList<OpenSource> sources;
     QMap<QString, ControlState> controls;
     QMap<QString, SavedStick> savedSticks;
+    // Razermapが書き換える前のDPIのステージと、機器に最後に書いたステージ。
+    QMap<QString, DpiStages> savedDpi;
+    QMap<QString, DpiStages> writtenDpi;
     QMap<QString, RemapEngine> engines;
     QElapsedTimer clock;
     clock.start();
@@ -691,7 +696,51 @@ void EvdevRunner::workerLoop() {
         QMetaObject::invokeMethod(this, [this] { emit devicesChanged(); }, Qt::QueuedConnection);
     };
 
-    // 機器をドライバーモードにし、スティックの設定を書く。本体が応答しなければ、次に入力が届いたときにやり直す。
+    // 使用中のプロファイルのDPIのステージを機器に書く。機器が同じ内容を持っていれば書かない。失敗したら理由を返す。
+    auto applyDpi = [&](const ControlTarget &target, RazerHid &hid) -> QString {
+        if (target.dpiMax == 0)
+            return {};
+        const QString &deviceId = target.deviceId;
+        if (!savedDpi.contains(deviceId)) {
+            const RazerReply reply = hid.send(dpiStagesQuery());
+            if (!reply.error.isEmpty())
+                return reply.error;
+            const auto stages = parseDpiStages(reply.arguments);
+            if (!stages)
+                return QStringLiteral("unexpected DPI stage reply");
+            savedDpi.insert(deviceId, *stages);
+            writtenDpi.insert(deviceId, *stages);
+        }
+
+        DpiStages wanted;
+        if (target.dpiStages.isEmpty()) {
+            // ステージを持たないプロファイルでは、機器が持っていたステージを使い、プロファイルへ取り込ませる。
+            wanted = savedDpi.value(deviceId);
+            QList<int> stages;
+            for (const auto &stage : std::as_const(wanted.stages))
+                stages.append(stage.first);
+            QMetaObject::invokeMethod(
+                this,
+                [this, deviceId, profileId = target.profileId, stages, active = wanted.active] {
+                    emit dpiStagesRead(deviceId, profileId, stages, active);
+                },
+                Qt::QueuedConnection);
+        } else {
+            for (const int dpi : target.dpiStages) {
+                const auto value = static_cast<uint16_t>(qBound(kDpiMin, dpi, target.dpiMax));
+                wanted.stages.append({value, value});
+            }
+            wanted.active = qBound(0, target.dpiStage, int(wanted.stages.size()) - 1);
+        }
+        if (writtenDpi.value(deviceId) == wanted)
+            return {};
+        const QString error = hid.send(dpiStagesCommand(wanted)).error;
+        if (error.isEmpty())
+            writtenDpi.insert(deviceId, wanted);
+        return error;
+    };
+
+    // 機器をドライバーモードにし、スティックとDPIの設定を書く。本体が応答しなければ、次に入力が届いたときにやり直す。
     auto applyControl = [&](ControlState &state) {
         state.lastAttemptMs = clock.elapsed();
         const ControlTarget &target = state.target;
@@ -713,6 +762,8 @@ void EvdevRunner::workerLoop() {
             if (error.isEmpty())
                 error = hid.send(stickOutputCommand(target.stickRight)).error;
         }
+        if (error.isEmpty())
+            error = applyDpi(target, hid);
         if (error.isEmpty() && !findDeviceSpec(target.deviceId)->sidePlates.isEmpty()) {
             const RazerReply panel = hid.send(sidePanelQuery());
             if (panel.error.isEmpty() && !panel.arguments.isEmpty())
@@ -727,7 +778,7 @@ void EvdevRunner::workerLoop() {
             writeUinputEvents(uinputFd, engines[target.deviceId].releaseAll());
     };
 
-    // 機器を通常モードに戻し、スティックの設定を書き換える前の値にする。
+    // 機器を通常モードに戻し、スティックとDPIの設定を書き換える前の値にする。
     auto restoreControl = [&](const ControlState &state) {
         RazerHid hid(state.target.configPath);
         // 抜かれた機器には何も送れない。
@@ -737,6 +788,10 @@ void EvdevRunner::workerLoop() {
             hid.send(stickRestoreCommand(stickDirectionQuery(), saved->direction));
             hid.send(stickRestoreCommand(stickOutputQuery(), saved->output));
         }
+        const QString &deviceId = state.target.deviceId;
+        if (savedDpi.contains(deviceId) && !(writtenDpi.value(deviceId) == savedDpi.value(deviceId))
+            && hid.send(dpiStagesCommand(savedDpi.value(deviceId))).error.isEmpty())
+            writtenDpi.insert(deviceId, savedDpi.value(deviceId));
         const QString error = hid.send(deviceModeCommand(false)).error;
         if (!error.isEmpty())
             qWarning("razermap: cannot return %s to normal mode: %s", qPrintable(state.target.deviceId), qPrintable(error));
@@ -805,8 +860,17 @@ void EvdevRunner::workerLoop() {
             ControlState &state = controls[target.deviceId];
             if (state.applied && state.target == target)
                 continue;
+            const bool dpiOnly = state.applied && state.target.sameSetup(target);
             state.target = target;
-            applyControl(state);
+            if (!dpiOnly) {
+                applyControl(state);
+                continue;
+            }
+            // DPIだけが変わったときは、モードを設定し直さず、押している入力もそのままにする。
+            RazerHid hid(target.configPath);
+            const QString error = hid.openError().isEmpty() ? applyDpi(target, hid) : hid.openError();
+            if (!error.isEmpty())
+                qWarning("razermap: cannot set the DPI of %s: %s", qPrintable(target.deviceId), qPrintable(error));
         }
     };
 
@@ -819,9 +883,19 @@ void EvdevRunner::workerLoop() {
             applyControl(*it);
     };
 
+    // DPIを切り替える入力は、切り替え先を決めるGUIスレッドへ知らせる。結果は設定の更新として戻ってくる。
+    auto requestDeviceAction = [this](const QString &deviceId, uint32_t action) {
+        if (action == 0)
+            return;
+        QMetaObject::invokeMethod(
+            this, [this, deviceId, action] { emit dpiActionRequested(deviceId, action); }, Qt::QueuedConnection);
+    };
+
     auto forwardKey = [&](const QString &deviceId, uint32_t code, int32_t value) {
         QString controlId;
-        writeUinputEvents(uinputFd, engines[deviceId].processKey(code, value, &controlId));
+        uint32_t action = 0;
+        writeUinputEvents(uinputFd, engines[deviceId].processKey(code, value, &controlId, &action));
+        requestDeviceAction(deviceId, action);
         if (!controlId.isEmpty() && (value == 0 || value == 1))
             notifyActivity(deviceId, controlId, value == 1);
     };
@@ -847,7 +921,9 @@ void EvdevRunner::workerLoop() {
                 forwardKey(deviceId, ie.code, ie.value);
             } else if (ie.type == EV_REL) {
                 QString controlId;
-                writeUinputEvents(uinputFd, engines[deviceId].processRel(ie.code, ie.value, &controlId));
+                uint32_t action = 0;
+                writeUinputEvents(uinputFd, engines[deviceId].processRel(ie.code, ie.value, &controlId, &action));
+                requestDeviceAction(deviceId, action);
                 if (!controlId.isEmpty())
                     notifyActivity(deviceId, controlId, true);
             }

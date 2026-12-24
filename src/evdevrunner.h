@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.h"
+#include "devicemode.h"
 #include "devices.h"
 #include "dockprobe.h"
 
@@ -74,6 +75,7 @@ struct PermissionStatus {
 // 機器の検出、権限の確認、そして機器の入力 -> RemapEngine -> uinputと流すリマップ用のスレッドを受け持つ。
 // リマップ中は機器をドライバーモードにする。このモードの機器は、本体メモリの割り当てに関係なく
 // 決まった入力を送るので、変換の結果がRazermapのプロファイルだけで決まる。
+// マウスのDPIのステージは、使用中のプロファイルのものを機器に書き、止めるときに元へ戻す。
 class EvdevRunner : public QObject {
     Q_OBJECT
 
@@ -114,6 +116,10 @@ signals:
     void runningChanged();
     void errorChanged(const QString &message);
     void controlActivity(const QString &deviceId, const QString &controlId, bool pressed);
+    /// DPIを切り替える入力が押された。actionはkCodeDpi…。切り替え先は、受け取った側がプロファイルに書いて決める。
+    void dpiActionRequested(const QString &deviceId, uint32_t action);
+    /// DPIのステージを持たないプロファイルを使い始めたので、機器が持っていたステージを知らせる。
+    void dpiStagesRead(const QString &deviceId, const QString &profileId, const QList<int> &stages, int active);
 
 private:
     /// リマップ用のスレッドが読む入力の経路。
@@ -131,16 +137,25 @@ private:
             return path == other.path && deviceId == other.deviceId && kind == other.kind;
         }
     };
-    /// ドライバーモードにする機器と、機器に書くスティックの設定。
+    /// ドライバーモードにする機器と、機器に書くスティックとDPIの設定。
     struct ControlTarget {
         QString deviceId;
         QString configPath;
         bool hasStick = false;
         bool stickRight = false;
         bool stickRotated = false;
-        bool operator==(const ControlTarget &other) const {
+        int dpiMax = 0;       ///< 0ならDPIを書かない
+        QString profileId;    ///< DPIのステージを持つプロファイル
+        QList<int> dpiStages; ///< 空なら、機器が持っていたステージを使う
+        int dpiStage = 0;
+        /// DPI以外の設定が同じかどうか。
+        bool sameSetup(const ControlTarget &other) const {
             return deviceId == other.deviceId && configPath == other.configPath && hasStick == other.hasStick
                    && stickRight == other.stickRight && stickRotated == other.stickRotated;
+        }
+        bool operator==(const ControlTarget &other) const {
+            return sameSetup(other) && dpiMax == other.dpiMax && profileId == other.profileId
+                   && dpiStages == other.dpiStages && dpiStage == other.dpiStage;
         }
     };
 

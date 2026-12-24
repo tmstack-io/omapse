@@ -35,6 +35,9 @@ struct Profile {
     QString stickMode = "4way";   // Tartarusのスティック: "4way"・"8way"・"analog"
     QString analogStick = "left"; // スティックの出力先: "left"（ABS_X/Y）か"right"（ABS_RX/RY）。機器に設定する
     bool stickRotated = false;    // スティックの向きを回転後にするか。機器に設定する
+    // マウスのDPIのステージ（低い順）。空なら、機器が持っているステージを初めて使うときに取り込む。機器に設定する
+    QList<int> dpiStages;
+    int dpiStage = 0; // 有効なステージ。dpiStagesの位置
     QMap<QString, BindingAction> bindings; // 入力のID -> 割り当て
 
     bool matchesWindow(const QString &windowClass) const;

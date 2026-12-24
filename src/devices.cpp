@@ -104,6 +104,8 @@ DeviceSpec makeViperV3Pro() {
     spec.nameMatches = {"viper v3 pro", "viper v3 hyperspeed", "viper v3"};
     spec.configInterface = 0;
     spec.reportInterface = 1;
+    // Viper V3 HyperSpeedのセンサーの上限に合わせる。
+    spec.dpiMax = 30000;
 
     // マウスの輪郭の上に並べる、上面のボタン。
     spec.controls.append({"left", "Left Click", "Left Click", "top", BTN_LEFT, "", "", 0.26, 0.10, 0.17, 0.25});
@@ -117,8 +119,9 @@ DeviceSpec makeViperV3Pro() {
     spec.controls.append({"side_front", "Side Front", "Forward", "side", BTN_EXTRA, "", "", 0.06, 0.36, 0.17, 0.15});
     spec.controls.append({"side_back", "Side Back", "Back", "side", BTN_SIDE, "", "", 0.06, 0.54, 0.17, 0.15});
 
-    // 底面のボタン。ドライバーモードでは通知でしか届かないので、割り当てがなければ何も出さない。
-    spec.controls.append({"dpi", "Bottom", "—", "top", kCodeVendorButton + 0x52, "", "", 0.43, 0.72, 0.14, 0.12});
+    // 底面のボタン。ドライバーモードでは通知でしか届かない。通常モードと同じく、既定でDPIのステージを切り替える。
+    spec.controls.append(
+        {"dpi", "Bottom", "Next DPI", "top", kCodeVendorButton + 0x52, "", "", 0.43, 0.72, 0.14, 0.12, kCodeDpiNext});
 
     return spec;
 }
@@ -137,6 +140,7 @@ DeviceSpec makeNagaV3Pro() {
     spec.configInterface = 0;
     spec.reportInterface = 1;
     spec.rawMouseInterface = 0;
+    spec.dpiMax = 30000;
 
     // 図の左半分に上面を置く。
     spec.controls.append({"left", "Left", "Left", "top", BTN_LEFT, "", "", 0.085, 0.11, 0.105, 0.24});
@@ -153,9 +157,11 @@ DeviceSpec makeNagaV3Pro() {
     // ホイールの後ろに並ぶ2個。
     spec.controls.append({"top_1", "Top 1", "—", "top", kCodeVendorButton + 0x54, "", "", 0.180, 0.53, 0.130, 0.10});
     spec.controls.append({"top_2", "Top 2", "—", "top", kCodeVendorButton + 0xd2, "", "", 0.180, 0.66, 0.130, 0.10});
-    // 左ボタンの外側の縁に並ぶ2個。
-    spec.controls.append({"edge_1", "Edge 1", "—", "top", kCodeVendorButton + 0x20, "", "", 0.005, 0.11, 0.072, 0.115});
-    spec.controls.append({"edge_2", "Edge 2", "—", "top", kCodeVendorButton + 0x21, "", "", 0.005, 0.235, 0.072, 0.115});
+    // 左ボタンの外側の縁に並ぶ2個。通常モードと同じく、既定でDPIのステージを上げ下げする。
+    spec.controls.append({"edge_1", "Edge 1", "DPI +", "top", kCodeVendorButton + 0x20, "", "", 0.005, 0.11, 0.072,
+                          0.115, kCodeDpiUp});
+    spec.controls.append({"edge_2", "Edge 2", "DPI −", "top", kCodeVendorButton + 0x21, "", "", 0.005, 0.235, 0.072,
+                          0.115, kCodeDpiDown});
     // 右側面と底面。
     spec.controls.append({"right_side", "R-Side", "—", "top", kCodeVendorButton + 0x59, "", "", 0.413, 0.17, 0.072, 0.13});
     spec.controls.append({"bottom", "Bottom", "—", "top", kCodeVendorButton + 0x50, "", "", 0.180, 0.80, 0.130, 0.10});
@@ -504,6 +510,10 @@ const QList<KeyToken> &knownKeyTokens() {
         add("KEY_PLAYPAUSE", "Play/Pause", KEY_PLAYPAUSE, Qt::Key_MediaTogglePlayPause);
         add("KEY_NEXTSONG", "Next Track", KEY_NEXTSONG, Qt::Key_MediaNext);
         add("KEY_PREVIOUSSONG", "Prev Track", KEY_PREVIOUSSONG, Qt::Key_MediaPrevious);
+
+        add("DPI_NEXT", "Next DPI", kCodeDpiNext, 0);
+        add("DPI_UP", "DPI +", kCodeDpiUp, 0);
+        add("DPI_DOWN", "DPI −", kCodeDpiDown, 0);
 
         return list;
     }();

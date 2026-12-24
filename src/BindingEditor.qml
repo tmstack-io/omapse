@@ -260,7 +260,8 @@ Rectangle {
 
             ColumnLayout {
                 Layout.fillWidth: true
-                visible: editor.currentKind === "key"
+                // DPIを切り替える動作は、修飾キーと組み合わせない。
+                visible: editor.currentKind === "key" && !editor.currentKeyToken.startsWith("DPI_")
                 spacing: 6
 
                 Label {
@@ -288,7 +289,7 @@ Rectangle {
                 }
             }
 
-            // 押して入力できないキー（マウスボタンやメディアキー）は、一覧から選ぶ。
+            // 押して入力できないキー（マウスボタンやメディアキー）と、DPIの切り替えは、一覧から選ぶ。
             ColumnLayout {
                 Layout.fillWidth: true
                 visible: editor.shownKind === "key"

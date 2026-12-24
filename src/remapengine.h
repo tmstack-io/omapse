@@ -34,8 +34,11 @@ public:
 
     /// キーやボタンの押下（value 1）、解放（0）、リピート（2）を変換する。
     /// codeはevdevのコードか、devices.hの合成の入力コード。
-    QList<OutputEvent> processKey(uint32_t code, int32_t value, QString *matchedControlId = nullptr);
-    QList<OutputEvent> processRel(uint16_t relCode, int32_t value, QString *matchedControlId = nullptr);
+    /// 押した入力の動作がDPIの切り替えなら、キーは出さず、deviceActionにその動作（kCodeDpi…）を入れる。
+    QList<OutputEvent> processKey(uint32_t code, int32_t value, QString *matchedControlId = nullptr,
+                                  uint32_t *deviceAction = nullptr);
+    QList<OutputEvent> processRel(uint16_t relCode, int32_t value, QString *matchedControlId = nullptr,
+                                  uint32_t *deviceAction = nullptr);
     /// スティックの軸の値（-32768〜32767）を受け取り、向きが変わったらキーを出す。
     /// プロファイルの出力先と違う側の軸と、アナログモードのときの軸は無視する。
     QList<OutputEvent> processStickAxis(uint16_t absCode, int32_t value, QString *matchedControlId = nullptr);
@@ -48,6 +51,7 @@ private:
     };
 
     QList<uint16_t> resolveControlCodes(const QString &controlId) const;
+    uint32_t deviceActionFor(const QString &controlId) const;
     bool wheelReplaced(const ControlSpec &ctrl) const;
     QList<uint16_t> stickCodesFor(const QString &sector) const;
     QString stickSector() const;

@@ -218,6 +218,12 @@ private slots:
         // 通知でしか届かないボタンは、機器が送る番号を合成の入力コードに持つ。
         QCOMPARE(findControl(*tartarus, "stick_click")->evdevCode, kCodeVendorButton + 0x69);
         QCOMPARE(findControl(*viper, "dpi")->evdevCode, kCodeVendorButton + 0x52);
+        // DPIを切り替えられるのはマウスだけ。既定の動作は通常モードと同じ。
+        QCOMPARE(tartarus->dpiMax, 0);
+        QVERIFY(viper->dpiMax > 0 && naga->dpiMax > 0);
+        QCOMPARE(findControl(*viper, "dpi")->defaultOutput, kCodeDpiNext);
+        QCOMPARE(findControl(*naga, "edge_1")->defaultOutput, kCodeDpiUp);
+        QCOMPARE(findControl(*naga, "edge_2")->defaultOutput, kCodeDpiDown);
         QCOMPARE(findControl(*naga, "top_2")->evdevCode, kCodeVendorButton + 0xd2);
         // Tartarusの27キーは、印字の番号の順に初期値のキーが届く。
         QCOMPARE(findControl(*tartarus, "k01")->evdevCode, uint32_t(KEY_GRAVE));
@@ -410,6 +416,9 @@ private slots:
         tartarus.profiles.append(gaming);
         tartarus.activeProfileId = "gaming";
         cfg.devices["naga-v3-pro"].sidePlate = "6";
+        Profile *viperDefault = cfg.devices["viper-v3-pro"].findProfile("default");
+        viperDefault->dpiStages = {800, 1200, 1600};
+        viperDefault->dpiStage = 1;
 
         QString err;
         QVERIFY2(cfg.save(path, &err), qPrintable(err));
@@ -417,6 +426,15 @@ private slots:
         QVERIFY2(err.isEmpty(), qPrintable(err));
 
         QCOMPARE(loaded.devices["naga-v3-pro"].sidePlate, QString("6"));
+        QCOMPARE(loaded.devices["viper-v3-pro"].defaultProfile()->dpiStages, (QList<int>{800, 1200, 1600}));
+        QCOMPARE(loaded.devices["viper-v3-pro"].defaultProfile()->dpiStage, 1);
+        // ステージを持たないプロファイルは、機器から取り込むまで空のまま。
+        QVERIFY(loaded.devices["naga-v3-pro"].defaultProfile()->dpiStages.isEmpty());
+        // 手で書いた設定は、低い順に並べ、範囲外と重複を落とし、有効なステージを範囲に収める。
+        const Profile edited = Profile::fromJson(QJsonObject{
+            {"id", "x"}, {"dpiStages", QJsonArray{1600, 50, 800, 800, 400}}, {"dpiStage", 9}});
+        QCOMPARE(edited.dpiStages, (QList<int>{400, 800, 1600}));
+        QCOMPARE(edited.dpiStage, 2);
         const Profile *reloaded = loaded.devices["tartarus-v2-pro"].findProfile("gaming");
         QVERIFY(reloaded != nullptr);
         QCOMPARE(reloaded->appRules, (QStringList{"steam_app_*", "cs2"}));
@@ -630,6 +648,152 @@ private slots:
         QCOMPARE(sidePlateFromPanelType(0x01), QString("2"));
         QCOMPARE(sidePlateFromPanelType(0x00), QString("none"));
         QVERIFY(sidePlateFromPanelType(0x02).isEmpty());
+
+        // DPIのステージ。読み取りの応答はステージの番号が1から、書き込みは0から始まる。有効なステージはどちらも1から。
+        QCOMPARE(buildRazerReport(dpiStagesQuery()).left(9), QByteArray::fromHex("001f000000500486" "01"));
+        const auto stages = parseDpiStages(
+            QByteArray::fromHex("010203" "01032003200000" "0204b004b00000" "03064006400000").leftJustified(0x50, '\0'));
+        QVERIFY(stages.has_value());
+        QCOMPARE(stages->active, 1);
+        QCOMPARE(stages->stages, (QList<QPair<uint16_t, uint16_t>>{{800, 800}, {1200, 1200}, {1600, 1600}}));
+        QCOMPARE(buildRazerReport(dpiStagesCommand(*stages)).left(8 + 24),
+                 QByteArray::fromHex("001f000000180406" "010203" "00032003200000" "0104b004b00000" "02064006400000"));
+        // Synapseが5段階を書いたときと同じ並び。
+        const DpiStages five{{{400, 400}, {800, 800}, {1600, 1600}, {3200, 3200}, {6400, 6400}}, 2};
+        QCOMPARE(buildRazerReport(dpiStagesCommand(five)).mid(5, 3 + 0x26),
+                 QByteArray::fromHex("260406" "010305" "00019001900000" "01032003200000" "02064006400000" "030c800c800000"
+                                     "04190019000000"));
+        // ステージ数や有効なステージが合わない応答は読まない。
+        QVERIFY(!parseDpiStages(QByteArray::fromHex("010000")).has_value());
+        QVERIFY(!parseDpiStages(QByteArray::fromHex("010402" "01032003200000" "0204b004b00000")).has_value());
+        QVERIFY(!parseDpiStages(QByteArray::fromHex("010103" "01032003200000")).has_value());
+    }
+
+    void dpiButtonsAskForAStageChange() {
+        using namespace razermap;
+        QString ctrlId;
+        uint32_t action = 0;
+
+        // Viperの底面ボタンは、割り当てがなければ次のステージへの切り替えを知らせ、キーは出さない。
+        RemapEngine viper(findDeviceSpec("viper-v3-pro"));
+        viper.setProfile({});
+        QVERIFY(viper.processKey(kCodeVendorButton + 0x52, 1, &ctrlId, &action).isEmpty());
+        QCOMPARE(ctrlId, QString("dpi"));
+        QCOMPARE(action, kCodeDpiNext);
+        QVERIFY(viper.processKey(kCodeVendorButton + 0x52, 0, &ctrlId, &action).isEmpty());
+        QCOMPARE(action, uint32_t(0));
+        // ほかの入力は切り替えを知らせない。
+        QCOMPARE(viper.processKey(BTN_LEFT, 1, nullptr, &action)[0], (OutputEvent{EV_KEY, BTN_LEFT, 1}));
+        QCOMPARE(action, uint32_t(0));
+        viper.processKey(BTN_LEFT, 0);
+
+        // Nagaは、左ボタンの外側の前が上げる、後ろが下げる。
+        RemapEngine naga(findDeviceSpec("naga-v3-pro"));
+        naga.setProfile({}, "12");
+        QVERIFY(naga.processKey(kCodeVendorButton + 0x20, 1, nullptr, &action).isEmpty());
+        QCOMPARE(action, kCodeDpiUp);
+        naga.processKey(kCodeVendorButton + 0x20, 0);
+        QVERIFY(naga.processKey(kCodeVendorButton + 0x21, 1, nullptr, &action).isEmpty());
+        QCOMPARE(action, kCodeDpiDown);
+        naga.processKey(kCodeVendorButton + 0x21, 0);
+
+        // 切り替えは、ほかのボタンやホイールにも割り当てられる。キーを割り当てるか無効にしたボタンは切り替えない。
+        Profile custom;
+        custom.bindings.insert("side_front", {ActionKind::KeyCombo, {}, "DPI_UP"});
+        custom.bindings.insert("scroll_down", {ActionKind::KeyCombo, {}, "DPI_DOWN"});
+        custom.bindings.insert("dpi", {ActionKind::KeyCombo, {}, "KEY_F13"});
+        viper.setProfile(custom);
+        QVERIFY(viper.processKey(BTN_EXTRA, 1, nullptr, &action).isEmpty());
+        QCOMPARE(action, kCodeDpiUp);
+        QVERIFY(viper.processKey(BTN_EXTRA, 0, nullptr, &action).isEmpty());
+        QVERIFY(viper.processRel(REL_WHEEL, -1, &ctrlId, &action).isEmpty());
+        QCOMPARE(ctrlId, QString("scroll_down"));
+        QCOMPARE(action, kCodeDpiDown);
+        QVERIFY(viper.processRel(REL_WHEEL_HI_RES, -120, nullptr, &action).isEmpty());
+        QCOMPARE(action, uint32_t(0));
+        QCOMPARE(viper.processKey(kCodeVendorButton + 0x52, 1, nullptr, &action)[0], (OutputEvent{EV_KEY, KEY_F13, 1}));
+        QCOMPARE(action, uint32_t(0));
+        viper.processKey(kCodeVendorButton + 0x52, 0);
+        Profile disabled;
+        disabled.bindings.insert("dpi", {ActionKind::Disabled, {}, {}});
+        viper.setProfile(disabled);
+        QVERIFY(viper.processKey(kCodeVendorButton + 0x52, 1, nullptr, &action).isEmpty());
+        QCOMPARE(action, uint32_t(0));
+        viper.processKey(kCodeVendorButton + 0x52, 0);
+    }
+
+    void backendKeepsDpiStagesPerProfile() {
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("config.json"), false);
+        // キーパッドとキーボードにはDPIがなく、切り替えの動作も選べない。
+        QCOMPARE(backend.dpiMax(), 0);
+        auto hasOption = [&](const QString &token) {
+            for (const QVariant &option : backend.keyOptions()) {
+                if (option.toMap().value("token").toString() == token)
+                    return true;
+            }
+            return false;
+        };
+        QVERIFY(!hasOption("DPI_NEXT"));
+        QVERIFY(!backend.addDpiStage(800));
+
+        backend.selectDevice("viper-v3-pro");
+        QCOMPARE(backend.dpiMax(), 30000);
+        QVERIFY(hasOption("DPI_NEXT"));
+        QVERIFY(backend.dpiStages().isEmpty());
+        // ステージがない間は、切り替えの入力が来ても何もしない。
+        backend.handleDpiAction("viper-v3-pro", razermap::kCodeDpiNext);
+        QVERIFY(backend.dpiStages().isEmpty());
+
+        // 機器が持っていたステージを取り込む。有効なステージは同じDPIを指す。
+        backend.importDpiStages("viper-v3-pro", "default", {1600, 800, 1200}, 2);
+        QCOMPARE(backend.dpiStages(), (QVariantList{800, 1200, 1600}));
+        QCOMPARE(backend.dpiStage(), 1);
+        // すでにステージがあれば、取り込みで上書きしない。
+        backend.importDpiStages("viper-v3-pro", "default", {400}, 0);
+        QCOMPARE(backend.dpiStages().size(), 3);
+
+        // 足すと低い順に並び、有効なステージのDPIは変わらない。
+        QVERIFY(backend.addDpiStage(400));
+        QCOMPARE(backend.dpiStages(), (QVariantList{400, 800, 1200, 1600}));
+        QCOMPARE(backend.dpiStage(), 2);
+        QVERIFY(!backend.addDpiStage(400));
+        QVERIFY(!backend.addDpiStage(50));
+        QVERIFY(!backend.addDpiStage(30001));
+        QVERIFY(backend.addDpiStage(30000));
+        QVERIFY(!backend.addDpiStage(3200));
+        backend.removeDpiStage(4);
+        backend.removeDpiStage(0);
+        QCOMPARE(backend.dpiStages(), (QVariantList{800, 1200, 1600}));
+        QCOMPARE(backend.dpiStage(), 1);
+
+        // 次のステージは一周し、上げ下げは端で止まる。
+        backend.handleDpiAction("viper-v3-pro", razermap::kCodeDpiNext);
+        QCOMPARE(backend.dpiStage(), 2);
+        backend.handleDpiAction("viper-v3-pro", razermap::kCodeDpiUp);
+        QCOMPARE(backend.dpiStage(), 2);
+        backend.handleDpiAction("viper-v3-pro", razermap::kCodeDpiNext);
+        QCOMPARE(backend.dpiStage(), 0);
+        backend.handleDpiAction("viper-v3-pro", razermap::kCodeDpiDown);
+        QCOMPARE(backend.dpiStage(), 0);
+        backend.selectDpiStage(1);
+        QCOMPARE(backend.dpiStage(), 1);
+
+        // 最後の1つは消せない。
+        backend.removeDpiStage(2);
+        backend.removeDpiStage(1);
+        QCOMPARE(backend.dpiStages(), (QVariantList{800}));
+        backend.removeDpiStage(0);
+        QCOMPARE(backend.dpiStages(), (QVariantList{800}));
+        QCOMPARE(backend.dpiStage(), 0);
+
+        // 切り替えの動作は修飾キーと組み合わせない。設定はファイルに残る。
+        backend.selectControl("side_front");
+        backend.setBindingKeyCombo({"Ctrl"}, "DPI_UP");
+        QCOMPARE(backend.selectedControl().value("bindingText").toString(), QString("DPI +"));
+        const razermap::AppConfig saved = razermap::AppConfig::load(dir.filePath("config.json"));
+        QCOMPARE(saved.devices["viper-v3-pro"].defaultProfile()->dpiStages, (QList<int>{800}));
+        QVERIFY(saved.devices["viper-v3-pro"].defaultProfile()->bindings["side_front"].modifiers.isEmpty());
     }
 
     void sysfsScannerFiltersJoystickNodes() {
@@ -1145,8 +1309,30 @@ private slots:
         QCOMPARE(title->property("text").toString(), QString("Default"));
 
         // 2から4、タブで機器を切り替える。
+        auto *dpiBox = item(root, "dpiBox");
+        QVERIFY(dpiBox && !dpiBox->isVisible());
         QTest::keyClick(window, Qt::Key_2);
         QCOMPARE(backend.selectedDeviceId(), QString("viper-v3-pro"));
+        // マウスでは、DPIのステージを左の列で足し、押して有効にし、×で消す。
+        QVERIFY(dpiBox->isVisible());
+        click(window, dpiBox);
+        QTRY_VERIFY(item(dpiBox, "input")->hasActiveFocus());
+        type(window, "1600");
+        QTest::keyClick(window, Qt::Key_Return);
+        type(window, "800");
+        QTest::keyClick(window, Qt::Key_Return);
+        // 足せない値は欄に残る。
+        type(window, "5");
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(dpiBox->property("text").toString(), QString("5"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QCOMPARE(backend.dpiStages(), (QVariantList{800, 1600}));
+        QCOMPARE(backend.dpiStage(), 1);
+        QTRY_VERIFY(item(root, "dpi_800"));
+        click(window, item(root, "dpi_800"));
+        QCOMPARE(backend.dpiStage(), 0);
+        click(window, item(item(root, "dpi_1600"), "remove"));
+        QCOMPARE(backend.dpiStages(), (QVariantList{800}));
         QTest::keyClick(window, Qt::Key_3);
         QCOMPARE(backend.selectedDeviceId(), QString("naga-v3-pro"));
         QCOMPARE(backend.selectedSidePlate(), QString("12"));
