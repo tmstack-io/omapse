@@ -1,0 +1,77 @@
+#pragma once
+
+#include <QJsonObject>
+#include <QList>
+#include <QMap>
+#include <QString>
+#include <QStringList>
+
+namespace razermap {
+
+enum class ActionKind {
+    Default,
+    KeyCombo,
+    Disabled,
+};
+
+struct BindingAction {
+    ActionKind kind = ActionKind::Default;
+    QStringList modifiers; // "Ctrl"・"Shift"・"Alt"・"Super"のうち使うもの
+    QString key;           // キーの名前。例: "KEY_C"、"BTN_MIDDLE"
+
+    bool operator==(const BindingAction &other) const {
+        return kind == other.kind && modifiers == other.modifiers && key == other.key;
+    }
+    QString displayText() const;
+    QJsonObject toJson() const;
+    static BindingAction fromJson(const QJsonObject &obj);
+};
+
+struct Profile {
+    QString id;
+    QString name;
+    QStringList appRules; // Hyprlandのウィンドウクラスのglobパターン
+    bool isDefault = false;
+    QString stickMode = "4way";   // Tartarusのスティック: "4way"・"8way"・"analog"
+    QString analogStick = "left"; // スティックの出力先: "left"（ABS_X/Y）か"right"（ABS_RX/RY）。機器に設定する
+    bool stickRotated = false;    // スティックの向きを回転後にするか。機器に設定する
+    QMap<QString, BindingAction> bindings; // 入力のID -> 割り当て
+
+    bool matchesWindow(const QString &windowClass) const;
+    QJsonObject toJson() const;
+    static Profile fromJson(const QJsonObject &obj);
+};
+
+struct DeviceConfig {
+    QString deviceId;
+    bool enabled = true;
+    QString sidePlate; // Nagaのプレート: "2"・"6"・"12"
+    QString activeProfileId = "default";
+    bool autoSwitch = true;
+    QList<Profile> profiles;
+
+    Profile *findProfile(const QString &profileId);
+    const Profile *findProfile(const QString &profileId) const;
+    const Profile *defaultProfile() const;
+    QString resolveProfileForWindow(const QString &windowClass) const;
+
+    QJsonObject toJson() const;
+    static DeviceConfig fromJson(const QJsonObject &obj);
+};
+
+struct AppConfig {
+    int version = 1;
+    QMap<QString, DeviceConfig> devices; // 機器のID -> 機器ごとの設定
+
+    static AppConfig makeDefault();
+    static QString defaultPath();
+    static AppConfig load(const QString &path, QString *error = nullptr);
+    bool save(const QString &path, QString *error = nullptr) const;
+    QJsonObject toJson() const;
+    static AppConfig fromJson(const QJsonObject &obj);
+};
+
+QString actionKindToString(ActionKind kind);
+ActionKind actionKindFromString(const QString &value);
+
+} // namespace razermap

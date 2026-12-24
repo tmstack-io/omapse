@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Razermap
+Comment=Key remapper for Razer devices on Hyprland
+Comment[da]=Tastatur- og musetilpasning til Razer-enheder på Hyprland
+Comment[ja]=Hyprland 向け Razer デバイスキーリマッパー
+Exec=razermap %f
+Icon=razermap
+Terminal=false
+Categories=Utility;Settings;
+StartupWMClass=razermap

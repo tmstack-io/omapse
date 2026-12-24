@@ -1,0 +1,776 @@
+#include "backend.h"
+
+#include <QEventLoop>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QRegularExpression>
+#include <QUuid>
+
+using namespace razermap;
+
+namespace {
+
+QString slugify(const QString &text) {
+    QString s = text.trimmed().toLower();
+    s.replace(QRegularExpression("[^a-z0-9]+"), "-");
+    s.remove(QRegularExpression("^-+|-+$"));
+    return s.isEmpty() ? "profile" : s;
+}
+
+} // namespace
+
+Backend::Backend(const QString &configPath, bool enableHardware, QObject *parent, const QString &hyprctl,
+                 const QString &hyprlandSocket)
+    : QObject(parent),
+      m_configPath(configPath.isEmpty() ? AppConfig::defaultPath() : configPath),
+      m_hardwareEnabled(enableHardware),
+      m_hyprland(this, hyprctl, hyprlandSocket, enableHardware),
+      m_runner(this, enableHardware) {
+    m_config = AppConfig::load(m_configPath, &m_configReadError);
+
+    for (const auto &spec : supportedDevices())
+        m_effectiveProfiles.insert(spec.id, m_config.devices.value(spec.id).activeProfileId);
+
+    // 起動時は、今つながっている機器を優先して選ぶ。
+    const auto detected = m_runner.detectedDevices();
+    if (!detected.isEmpty() && !detected.contains(m_selectedDeviceId))
+        m_selectedDeviceId = detected.firstKey();
+
+    ensureValidSelection();
+
+    m_activityClear.setSingleShot(true);
+    m_activityClear.setInterval(350);
+    connect(&m_activityClear, &QTimer::timeout, this, [this] {
+        if (!m_activeControlId.isEmpty()) {
+            m_activeControlId.clear();
+            emit activityChanged();
+        }
+    });
+
+    connect(&m_hyprland, &HyprlandWatcher::activeWindowChanged, this,
+            [this](const QString &cls, const QString &) {
+                // 連動アプリの候補にするので、Razermap自身は覚えない。
+                if (!cls.isEmpty() && cls != QLatin1String("razermap"))
+                    m_lastAppClass = cls;
+                applyWindowSwitch(cls);
+                emit windowChanged();
+            });
+    connect(&m_hyprland, &HyprlandWatcher::connectionChanged, this, &Backend::windowChanged);
+
+    connect(&m_runner, &EvdevRunner::devicesChanged, this, [this] {
+        emit stateChanged();
+        emit engineChanged();
+    });
+    // 機器ごとの「リマップ中」も変わるので、機器一覧も更新する。
+    connect(&m_runner, &EvdevRunner::runningChanged, this, [this] {
+        emit stateChanged();
+        emit engineChanged();
+    });
+    connect(&m_runner, &EvdevRunner::errorChanged, this, &Backend::engineChanged);
+    connect(&m_runner, &EvdevRunner::controlActivity, this,
+            [this](const QString &deviceId, const QString &controlId, bool pressed) {
+                if (deviceId != m_selectedDeviceId)
+                    return;
+                m_activeControlId = pressed ? controlId : QString();
+                if (pressed)
+                    m_activityClear.start();
+                emit activityChanged();
+            });
+}
+
+QString Backend::connectionState(const QString &deviceId) const {
+    const auto detected = m_runner.detectedDevices();
+    if (!detected.contains(deviceId))
+        return "offline";
+    const auto &dev = detected[deviceId];
+    switch (dev.link) {
+    case DeviceLink::Wired:
+        return "wired";
+    case DeviceLink::Receiver:
+        return "receiver";
+    case DeviceLink::Dock:
+        return dev.mouseAvailable ? "dock" : "dock-away";
+    }
+    return "offline";
+}
+
+QVariantList Backend::devices() const {
+    QVariantList out;
+    const auto detected = m_runner.detectedDevices();
+    for (const auto &spec : supportedDevices()) {
+        const auto dc = m_config.devices.value(spec.id);
+        const QString profId = m_effectiveProfiles.value(spec.id, dc.activeProfileId);
+        const Profile *prof = dc.findProfile(profId);
+        int mapped = 0;
+        if (prof) {
+            for (const auto &a : prof->bindings)
+                if (a.kind != ActionKind::Default)
+                    ++mapped;
+        }
+        QVariantMap row;
+        row.insert("id", spec.id);
+        row.insert("name", spec.name);
+        row.insert("kind", spec.kind);
+        const bool readable = detected.contains(spec.id) && detected[spec.id].readable();
+        row.insert("connected", detected.contains(spec.id));
+        row.insert("state", connectionState(spec.id));
+        row.insert("remapping", m_runner.running() && dc.enabled && readable);
+        row.insert("enabled", dc.enabled);
+        row.insert("remappedCount", mapped);
+        out.append(row);
+    }
+    return out;
+}
+
+bool Backend::selectedDeviceEnabled() const {
+    return m_config.devices.value(m_selectedDeviceId).enabled;
+}
+
+QString Backend::selectedSidePlate() const {
+    return m_config.devices.value(m_selectedDeviceId).sidePlate;
+}
+
+QStringList Backend::availableSidePlates() const {
+    const auto *spec = findDeviceSpec(m_selectedDeviceId);
+    return spec ? spec->sidePlates : QStringList();
+}
+
+QString Backend::activeStickMode() const {
+    const auto *spec = findDeviceSpec(m_selectedDeviceId);
+    if (!spec || spec->stickModes.isEmpty())
+        return {};
+    const auto dc = m_config.devices.value(m_selectedDeviceId);
+    const Profile *p = dc.findProfile(editProfileId());
+    return p ? p->stickMode : QString("4way");
+}
+
+QString Backend::activeAnalogStick() const {
+    const auto dc = m_config.devices.value(m_selectedDeviceId);
+    const Profile *p = dc.findProfile(editProfileId());
+    return p ? p->analogStick : QString("left");
+}
+
+bool Backend::activeStickRotated() const {
+    const auto dc = m_config.devices.value(m_selectedDeviceId);
+    const Profile *p = dc.findProfile(editProfileId());
+    return p && p->stickRotated;
+}
+
+QStringList Backend::availableStickModes() const {
+    const auto *spec = findDeviceSpec(m_selectedDeviceId);
+    return spec ? spec->stickModes : QStringList();
+}
+
+bool Backend::autoSwitch() const {
+    return m_config.devices.value(m_selectedDeviceId).autoSwitch;
+}
+
+QVariantList Backend::profiles() const {
+    QVariantList out;
+    const auto dc = m_config.devices.value(m_selectedDeviceId);
+    const QString editId = editProfileId();
+    const QString inUseId = inUseProfileId();
+    for (const auto &p : dc.profiles) {
+        QVariantMap row;
+        row.insert("id", p.id);
+        row.insert("name", p.name);
+        row.insert("editing", p.id == editId);
+        row.insert("inUse", p.id == inUseId);
+        out.append(row);
+    }
+    return out;
+}
+
+QString Backend::editProfileId() const {
+    const auto dc = m_config.devices.value(m_selectedDeviceId);
+    const QString id = m_editProfiles.value(m_selectedDeviceId);
+    return dc.findProfile(id) ? id : inUseProfileId();
+}
+
+QString Backend::editProfileName() const {
+    const auto dc = m_config.devices.value(m_selectedDeviceId);
+    const Profile *p = dc.findProfile(editProfileId());
+    return p ? p->name : QString();
+}
+
+QStringList Backend::editProfileRules() const {
+    const auto dc = m_config.devices.value(m_selectedDeviceId);
+    const Profile *p = dc.findProfile(editProfileId());
+    return p ? p->appRules : QStringList();
+}
+
+bool Backend::editProfileIsDefault() const {
+    const auto dc = m_config.devices.value(m_selectedDeviceId);
+    const Profile *p = dc.findProfile(editProfileId());
+    return p ? p->isDefault : true;
+}
+
+QString Backend::inUseProfileId() const {
+    const auto dc = m_config.devices.value(m_selectedDeviceId);
+    const QString eff = m_effectiveProfiles.value(m_selectedDeviceId, dc.activeProfileId);
+    if (dc.findProfile(eff))
+        return eff;
+    return dc.activeProfileId;
+}
+
+QVariantList Backend::controls() const {
+    QVariantList out;
+    const auto *spec = findDeviceSpec(m_selectedDeviceId);
+    if (!spec)
+        return out;
+    const auto dc = m_config.devices.value(m_selectedDeviceId);
+    const Profile *prof = dc.findProfile(editProfileId());
+    const QString stickMode = activeStickMode();
+
+    for (const auto &ctrl : controlsForVariant(*spec, dc.sidePlate, stickMode)) {
+        const BindingAction action = prof ? prof->bindings.value(ctrl.id) : BindingAction{};
+        QVariantMap row;
+        row.insert("id", ctrl.id);
+        row.insert("label", ctrl.label);
+        row.insert("defaultLabel", ctrl.defaultLabel);
+        row.insert("group", ctrl.group);
+        row.insert("x", ctrl.x);
+        row.insert("y", ctrl.y);
+        row.insert("w", ctrl.w);
+        row.insert("h", ctrl.h);
+        row.insert("kind", actionKindToString(action.kind));
+        row.insert("remapped", action.kind != ActionKind::Default);
+        const QString analogLabel =
+            (prof && prof->analogStick == "right") ? tr("Right Stick") : tr("Left Stick");
+        row.insert("bindingText", ctrl.group == "analog"
+                                      ? analogLabel
+                                      : (action.kind == ActionKind::Default ? ctrl.defaultLabel : action.displayText()));
+        row.insert("modifiers", action.modifiers);
+        row.insert("key", action.key);
+        out.append(row);
+    }
+    return out;
+}
+
+QVariantMap Backend::selectedControl() const {
+    const auto *spec = findDeviceSpec(m_selectedDeviceId);
+    if (!spec)
+        return {};
+    const auto *ctrl = findControl(*spec, m_selectedControlId);
+    if (!ctrl)
+        return {};
+    const auto dc = m_config.devices.value(m_selectedDeviceId);
+    const Profile *prof = dc.findProfile(editProfileId());
+    const BindingAction action = prof ? prof->bindings.value(ctrl->id) : BindingAction{};
+
+    QVariantMap map;
+    map.insert("id", ctrl->id);
+    map.insert("label", ctrl->label);
+    map.insert("defaultLabel", ctrl->defaultLabel);
+    map.insert("group", ctrl->group);
+    map.insert("kind", actionKindToString(action.kind));
+    map.insert("modifiers", action.modifiers);
+    map.insert("key", action.key);
+    map.insert("bindingText", action.kind == ActionKind::Default ? ctrl->defaultLabel : action.displayText());
+    return map;
+}
+
+QVariantList Backend::keyOptions() const {
+    QVariantList out;
+    for (const auto &tok : knownKeyTokens()) {
+        QVariantMap row;
+        row.insert("token", tok.token);
+        row.insert("label", tok.label);
+        out.append(row);
+    }
+    return out;
+}
+
+bool Backend::permissionOk() const {
+    if (!m_hardwareEnabled)
+        return true;
+    const auto perm = m_runner.permissionStatus();
+    return perm.uinputWritable && perm.unreadableDeviceIds.isEmpty();
+}
+
+QString Backend::statusMessage() const {
+    if (!m_hardwareEnabled)
+        return {};
+    if (m_runner.running())
+        return tr("Remapper active");
+    if (m_runner.detectedDevices().isEmpty())
+        return tr("No supported Razer devices detected");
+    return tr("Ready to remap");
+}
+
+QStringList Backend::problems() const {
+    QStringList out;
+    if (!m_configReadError.isEmpty())
+        out << tr("Could not read config: %1").arg(m_configReadError);
+    if (!m_configSaveError.isEmpty())
+        out << tr("Could not save config: %1").arg(m_configSaveError);
+    if (!m_hardwareEnabled)
+        return out;
+
+    const auto perm = m_runner.permissionStatus();
+    if (!perm.uinputWritable)
+        out << tr("Cannot create virtual input devices: /dev/uinput is not writable. Install the udev rule from the README.");
+    if (!perm.unreadableDeviceIds.isEmpty()) {
+        QStringList names;
+        for (const QString &id : perm.unreadableDeviceIds) {
+            if (const auto *spec = findDeviceSpec(id))
+                names << spec->name;
+        }
+        out << tr("Cannot read input from %1. Install the udev rule from the README.").arg(names.join(", "));
+    }
+    if (m_runner.dockStatus() == DockStatus::Failed)
+        out << tr("Could not ask the Mouse Dock Pro which mouse it carries: %1").arg(m_runner.dockError());
+    if (m_runner.dockStatus() == DockStatus::Unsupported) {
+        out << tr("The mouse paired with the Mouse Dock Pro is not supported (product %1).")
+                   .arg(m_runner.unsupportedDockProductId(), 4, 16, QLatin1Char('0'));
+    }
+    if (!m_runner.running() && !m_runner.lastError().isEmpty())
+        out << tr("The remapper stopped: %1").arg(m_runner.lastError());
+    return out;
+}
+
+int Backend::remappedCount() const {
+    const auto dc = m_config.devices.value(m_selectedDeviceId);
+    const Profile *prof = dc.findProfile(editProfileId());
+    if (!prof)
+        return 0;
+    int count = 0;
+    for (const auto &a : prof->bindings) {
+        if (a.kind != ActionKind::Default)
+            ++count;
+    }
+    return count;
+}
+
+void Backend::selectDevice(const QString &deviceId) {
+    if (!findDeviceSpec(deviceId) || m_selectedDeviceId == deviceId)
+        return;
+    m_selectedDeviceId = deviceId;
+    m_selectedControlId.clear();
+    ensureValidSelection();
+    emit stateChanged();
+}
+
+void Backend::selectDeviceByIndex(int index) {
+    const auto &list = supportedDevices();
+    if (index >= 0 && index < list.size())
+        selectDevice(list[index].id);
+}
+
+void Backend::setDeviceEnabled(bool enabled) {
+    auto &dc = m_config.devices[m_selectedDeviceId];
+    if (dc.enabled == enabled)
+        return;
+    dc.enabled = enabled;
+    persist();
+    pushRunnerConfig();
+    emit stateChanged();
+}
+
+void Backend::setSidePlate(const QString &plate) {
+    const auto *spec = findDeviceSpec(m_selectedDeviceId);
+    if (!spec || !spec->sidePlates.contains(plate))
+        return;
+    auto &dc = m_config.devices[m_selectedDeviceId];
+    if (dc.sidePlate == plate)
+        return;
+    dc.sidePlate = plate;
+    ensureValidSelection();
+    persist();
+    pushRunnerConfig();
+    emit stateChanged();
+}
+
+void Backend::setStickMode(const QString &mode) {
+    const auto *spec = findDeviceSpec(m_selectedDeviceId);
+    if (!spec || !spec->stickModes.contains(mode))
+        return;
+    auto &dc = m_config.devices[m_selectedDeviceId];
+    Profile *p = dc.findProfile(editProfileId());
+    if (!p || p->stickMode == mode)
+        return;
+    p->stickMode = mode;
+    if (mode == "analog")
+        m_selectedControlId = "stick_analog";
+    ensureValidSelection();
+    persist();
+    pushRunnerConfig();
+    emit stateChanged();
+}
+
+void Backend::cycleStickMode() {
+    const auto *spec = findDeviceSpec(m_selectedDeviceId);
+    if (!spec || spec->stickModes.isEmpty())
+        return;
+    const QString cur = activeStickMode();
+    const int idx = spec->stickModes.indexOf(cur);
+    const QString next = spec->stickModes[(idx + 1) % spec->stickModes.size()];
+    setStickMode(next);
+}
+
+void Backend::setAnalogStick(const QString &stick) {
+    if (stick != "left" && stick != "right")
+        return;
+    auto &dc = m_config.devices[m_selectedDeviceId];
+    Profile *p = dc.findProfile(editProfileId());
+    if (!p || p->analogStick == stick)
+        return;
+    p->analogStick = stick;
+    persist();
+    pushRunnerConfig();
+    emit stateChanged();
+}
+
+void Backend::setStickRotated(bool rotated) {
+    auto &dc = m_config.devices[m_selectedDeviceId];
+    Profile *p = dc.findProfile(editProfileId());
+    if (!p || p->stickRotated == rotated)
+        return;
+    p->stickRotated = rotated;
+    persist();
+    pushRunnerConfig();
+    emit stateChanged();
+}
+
+void Backend::setAutoSwitch(bool enabled) {
+    auto &dc = m_config.devices[m_selectedDeviceId];
+    if (dc.autoSwitch == enabled)
+        return;
+    dc.autoSwitch = enabled;
+    if (enabled && !m_hyprland.windowClass().isEmpty())
+        applyWindowSwitch(m_hyprland.windowClass());
+    else
+        m_effectiveProfiles[m_selectedDeviceId] = dc.activeProfileId;
+    persist();
+    pushRunnerConfig();
+    emit stateChanged();
+}
+
+void Backend::selectProfile(const QString &profileId) {
+    const auto dc = m_config.devices.value(m_selectedDeviceId);
+    if (!dc.findProfile(profileId) || editProfileId() == profileId)
+        return;
+    m_editProfiles[m_selectedDeviceId] = profileId;
+    ensureValidSelection();
+    emit stateChanged();
+}
+
+void Backend::useProfile(const QString &profileId) {
+    auto &dc = m_config.devices[m_selectedDeviceId];
+    if (!dc.findProfile(profileId))
+        return;
+    dc.activeProfileId = profileId;
+    if (!dc.autoSwitch)
+        m_effectiveProfiles[m_selectedDeviceId] = profileId;
+    persist();
+    pushRunnerConfig();
+    emit stateChanged();
+}
+
+QString Backend::addProfile(const QString &name, const QString &appRule) {
+    const QString trimmed = name.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    auto &dc = m_config.devices[m_selectedDeviceId];
+    QString id = slugify(trimmed);
+    int suffix = 2;
+    while (dc.findProfile(id))
+        id = QString("%1-%2").arg(slugify(trimmed)).arg(suffix++);
+
+    Profile p;
+    p.id = id;
+    p.name = trimmed;
+    p.isDefault = false;
+    for (const QString &part : appRule.split(',', Qt::SkipEmptyParts)) {
+        if (!part.trimmed().isEmpty())
+            p.appRules.append(part.trimmed());
+    }
+    dc.profiles.append(p);
+    m_editProfiles[m_selectedDeviceId] = p.id;
+    ensureValidSelection();
+    persist();
+    if (!m_hyprland.windowClass().isEmpty())
+        applyWindowSwitch(m_hyprland.windowClass());
+    pushRunnerConfig();
+    emit stateChanged();
+    return p.id;
+}
+
+void Backend::renameProfile(const QString &profileId, const QString &newName) {
+    const QString trimmed = newName.trimmed();
+    if (trimmed.isEmpty())
+        return;
+    auto &dc = m_config.devices[m_selectedDeviceId];
+    if (Profile *p = dc.findProfile(profileId)) {
+        p->name = trimmed;
+        persist();
+        emit stateChanged();
+    }
+}
+
+void Backend::addProfileRule(const QString &profileId, const QString &rule) {
+    const QString clean = rule.trimmed();
+    auto &dc = m_config.devices[m_selectedDeviceId];
+    Profile *p = dc.findProfile(profileId);
+    if (!p || p->isDefault || clean.isEmpty() || p->appRules.contains(clean))
+        return;
+    p->appRules.append(clean);
+    persist();
+    if (!m_hyprland.windowClass().isEmpty())
+        applyWindowSwitch(m_hyprland.windowClass());
+    pushRunnerConfig();
+    emit stateChanged();
+}
+
+void Backend::removeProfileRule(const QString &profileId, const QString &rule) {
+    auto &dc = m_config.devices[m_selectedDeviceId];
+    Profile *p = dc.findProfile(profileId);
+    if (!p || p->appRules.removeAll(rule) == 0)
+        return;
+    persist();
+    if (!m_hyprland.windowClass().isEmpty())
+        applyWindowSwitch(m_hyprland.windowClass());
+    pushRunnerConfig();
+    emit stateChanged();
+}
+
+bool Backend::deleteProfile(const QString &profileId) {
+    auto &dc = m_config.devices[m_selectedDeviceId];
+    for (int i = 0; i < dc.profiles.size(); ++i) {
+        if (dc.profiles[i].id == profileId) {
+            if (dc.profiles[i].isDefault)
+                return false;
+            dc.profiles.removeAt(i);
+            const QString fallback = dc.defaultProfile() ? dc.defaultProfile()->id : QString("default");
+            if (dc.activeProfileId == profileId)
+                dc.activeProfileId = fallback;
+            if (m_effectiveProfiles.value(m_selectedDeviceId) == profileId)
+                m_effectiveProfiles[m_selectedDeviceId] = fallback;
+            if (m_editProfiles.value(m_selectedDeviceId) == profileId)
+                m_editProfiles.remove(m_selectedDeviceId);
+            ensureValidSelection();
+            persist();
+            pushRunnerConfig();
+            emit stateChanged();
+            return true;
+        }
+    }
+    return false;
+}
+
+void Backend::selectControl(const QString &controlId) {
+    const auto *spec = findDeviceSpec(m_selectedDeviceId);
+    if (!spec || !findControl(*spec, controlId) || m_selectedControlId == controlId)
+        return;
+    m_selectedControlId = controlId;
+    emit stateChanged();
+}
+
+void Backend::setBindingDefault() {
+    auto &dc = m_config.devices[m_selectedDeviceId];
+    Profile *p = dc.findProfile(editProfileId());
+    if (!p || m_selectedControlId.isEmpty())
+        return;
+    p->bindings.remove(m_selectedControlId);
+    persist();
+    pushRunnerConfig();
+    emit stateChanged();
+}
+
+void Backend::setBindingDisabled() {
+    auto &dc = m_config.devices[m_selectedDeviceId];
+    Profile *p = dc.findProfile(editProfileId());
+    if (!p || m_selectedControlId.isEmpty())
+        return;
+    BindingAction action;
+    action.kind = ActionKind::Disabled;
+    p->bindings.insert(m_selectedControlId, action);
+    persist();
+    pushRunnerConfig();
+    emit stateChanged();
+}
+
+void Backend::setBindingKeyCombo(const QStringList &modifiers, const QString &keyToken) {
+    auto &dc = m_config.devices[m_selectedDeviceId];
+    Profile *p = dc.findProfile(editProfileId());
+    if (!p || m_selectedControlId.isEmpty())
+        return;
+    BindingAction action;
+    action.kind = ActionKind::KeyCombo;
+    static const QStringList kModifiers{"Ctrl", "Shift", "Alt", "Super"};
+    for (const QString &mod : kModifiers) {
+        if (modifiers.contains(mod))
+            action.modifiers.append(mod);
+    }
+    action.key = keyToken;
+    if (action.modifiers.isEmpty() && action.key.isEmpty())
+        return;
+    p->bindings.insert(m_selectedControlId, action);
+    persist();
+    pushRunnerConfig();
+    emit stateChanged();
+}
+
+bool Backend::captureQtKey(int qtKey, int qtModifiers) {
+    // 修飾キーだけの押下は無視する。Ctrl・Shift・Alt・Superを押したまま、
+    // 割り当てるキーを押せるようにするため。
+    if (qtKey == Qt::Key_Control || qtKey == Qt::Key_Shift || qtKey == Qt::Key_Alt || qtKey == Qt::Key_Meta
+        || qtKey == Qt::Key_Super_L || qtKey == Qt::Key_Super_R || qtKey == Qt::Key_AltGr) {
+        return false;
+    }
+    const auto *tok = findKeyByQtKey(qtKey);
+    if (!tok)
+        return false;
+    QStringList mods;
+    if (qtModifiers & Qt::ControlModifier)
+        mods << "Ctrl";
+    if (qtModifiers & Qt::ShiftModifier)
+        mods << "Shift";
+    if (qtModifiers & Qt::AltModifier)
+        mods << "Alt";
+    if (qtModifiers & Qt::MetaModifier)
+        mods << "Super";
+    setBindingKeyCombo(mods, tok->token);
+    return true;
+}
+
+void Backend::resetProfileBindings() {
+    auto &dc = m_config.devices[m_selectedDeviceId];
+    Profile *p = dc.findProfile(editProfileId());
+    if (!p)
+        return;
+    p->bindings.clear();
+    persist();
+    pushRunnerConfig();
+    emit stateChanged();
+}
+
+void Backend::toggleRemapper() {
+    if (m_runner.running())
+        stopRemapper();
+    else
+        startRemapper();
+}
+
+bool Backend::startRemapper() {
+    const bool ok = m_runner.start(m_config, m_effectiveProfiles);
+    emit engineChanged();
+    return ok;
+}
+
+void Backend::stopRemapper() {
+    m_runner.stop();
+    emit engineChanged();
+}
+
+void Backend::setWindowActive(bool active) {
+    m_runner.setPresencePolling(active);
+}
+
+void Backend::waitForDevices() {
+    if (!m_runner.querying())
+        return;
+    QEventLoop loop;
+    connect(&m_runner, &EvdevRunner::devicesChanged, &loop, [&] {
+        if (!m_runner.querying())
+            loop.quit();
+    });
+    // 機器が応答しないときに、CLIが終わらなくなるのを防ぐ。
+    QTimer::singleShot(2000, &loop, &QEventLoop::quit);
+    loop.exec();
+}
+
+void Backend::refreshTranslations() {
+    emit stateChanged();
+    emit engineChanged();
+}
+
+QJsonObject Backend::statusJson() const {
+    QJsonObject obj;
+    obj.insert("configPath", m_configPath);
+    obj.insert("running", m_runner.running());
+    obj.insert("permissionOk", permissionOk());
+    obj.insert("statusMessage", statusMessage());
+    obj.insert("problems", QJsonArray::fromStringList(problems()));
+    obj.insert("activeWindowClass", m_hyprland.windowClass());
+    obj.insert("activeWindowTitle", m_hyprland.windowTitle());
+    obj.insert("hyprlandConnected", m_hyprland.connected());
+    obj.insert("config", m_config.toJson());
+    return obj;
+}
+
+QJsonObject Backend::devicesJson() const {
+    QJsonArray arr;
+    const auto detected = m_runner.detectedDevices();
+    for (const auto &spec : supportedDevices()) {
+        QJsonObject d;
+        d.insert("id", spec.id);
+        d.insert("name", spec.name);
+        d.insert("kind", spec.kind);
+        d.insert("connected", detected.contains(spec.id));
+        d.insert("connection", connectionState(spec.id));
+        if (detected.contains(spec.id)) {
+            const auto &det = detected.value(spec.id);
+            d.insert("hardwareName", det.hardwareName);
+            d.insert("vendorId", QString("0x%1").arg(det.vendorId, 4, 16, QLatin1Char('0')));
+            d.insert("productId", QString("0x%1").arg(det.productId, 4, 16, QLatin1Char('0')));
+            d.insert("readable", det.readable());
+            if (!spec.sidePlates.isEmpty())
+                d.insert("attachedSidePlate", m_runner.attachedSidePlate(spec.id));
+            QJsonArray paths;
+            for (const QString &p : det.eventPaths)
+                paths.append(p);
+            d.insert("eventPaths", paths);
+        }
+        arr.append(d);
+    }
+    QJsonObject root;
+    root.insert("devices", arr);
+    root.insert("permissionOk", permissionOk());
+    root.insert("statusMessage", statusMessage());
+    root.insert("problems", QJsonArray::fromStringList(problems()));
+    return root;
+}
+
+void Backend::applyWindowSwitch(const QString &windowClass) {
+    bool changed = false;
+    for (auto it = m_config.devices.constBegin(); it != m_config.devices.constEnd(); ++it) {
+        if (!it.value().autoSwitch)
+            continue;
+        const QString resolved = it.value().resolveProfileForWindow(windowClass);
+        if (m_effectiveProfiles.value(it.key()) != resolved) {
+            m_effectiveProfiles.insert(it.key(), resolved);
+            changed = true;
+        }
+    }
+    if (changed) {
+        pushRunnerConfig();
+        emit stateChanged();
+    }
+}
+
+void Backend::persist() {
+    const QString previous = m_configSaveError;
+    m_configSaveError.clear();
+    m_config.save(m_configPath, &m_configSaveError);
+    if (m_configSaveError != previous)
+        emit engineChanged();
+}
+
+void Backend::ensureValidSelection() {
+    const auto *spec = findDeviceSpec(m_selectedDeviceId);
+    if (!spec)
+        return;
+    const auto dc = m_config.devices.value(m_selectedDeviceId);
+    const auto ctrls = controlsForVariant(*spec, dc.sidePlate, activeStickMode());
+    for (const auto &c : ctrls) {
+        if (c.id == m_selectedControlId)
+            return;
+    }
+    m_selectedControlId = ctrls.isEmpty() ? QString() : ctrls.first().id;
+}
+
+void Backend::pushRunnerConfig() {
+    if (m_runner.running())
+        m_runner.updateConfig(m_config, m_effectiveProfiles);
+}

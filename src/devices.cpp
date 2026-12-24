@@ -1,0 +1,397 @@
+#include "devices.h"
+
+#include <Qt>
+#include <linux/input-event-codes.h>
+
+namespace razermap {
+
+namespace {
+
+bool matchesStickMode(const QString &filter, const QString &activeMode) {
+    if (filter.isEmpty())
+        return true;
+    const QString mode = activeMode.isEmpty() ? QString("4way") : activeMode;
+    for (const QString &part : filter.split(',', Qt::SkipEmptyParts)) {
+        if (part == mode)
+            return true;
+    }
+    return false;
+}
+
+DeviceSpec makeTartarusV2Pro() {
+    DeviceSpec spec;
+    spec.id = "tartarus-v2-pro";
+    spec.name = "Razer Tartarus V2 Pro";
+    spec.kind = "keypad";
+    spec.vendorId = 0x1532;
+    spec.productIds = {0x02eb};
+    spec.nameMatches = {"tartarus v2 pro"};
+    spec.stickModes = {"4way", "8way", "analog"};
+    spec.configInterface = 3;
+    spec.reportInterface = 1;
+
+    // 印字の番号01〜27の順。ドライバーモードでは、本体メモリの割り当てに関係なくこのキーが届く。
+    struct Key {
+        const char *label;
+        uint32_t code;
+    };
+    const Key keys[27] = {
+        {"`", KEY_GRAVE},        {"1", KEY_1},   {"2", KEY_2},     {"3", KEY_3},        {"4", KEY_4}, {"5", KEY_5},
+        {"Tab", KEY_TAB},        {"Q", KEY_Q},   {"W", KEY_W},     {"E", KEY_E},        {"R", KEY_R}, {"T", KEY_T},
+        {"Caps", KEY_CAPSLOCK},  {"A", KEY_A},   {"S", KEY_S},     {"D", KEY_D},        {"F", KEY_F}, {"G", KEY_G},
+        {"Shift", KEY_LEFTSHIFT}, {"Z", KEY_Z},  {"X", KEY_X},     {"C", KEY_C},        {"V", KEY_V},
+        {"Ctrl", KEY_LEFTCTRL},  {"B", KEY_B},   {"I", KEY_I},     {"Space", KEY_SPACE},
+    };
+    // Synapseの図と同じ6列の並び。23番と27番は2列分の幅を持つ。
+    const double colStart = 0.032;
+    const double colStep = 0.1;
+    const double keyW = 0.092;
+    const double keyH = 0.125;
+    int column = 0;
+    int row = 0;
+    for (int i = 0; i < 27; ++i) {
+        const int span = (i == 22 || i == 26) ? 2 : 1;
+        const QString number = QString("%1").arg(i + 1, 2, 10, QLatin1Char('0'));
+        spec.controls.append({"k" + number, number, QString::fromLatin1(keys[i].label), "grid", keys[i].code, "", "",
+                              colStart + column * colStep, 0.05 + row * 0.142, keyW + (span - 1) * colStep, keyH});
+        column += span;
+        if (column >= 6) {
+            column = 0;
+            ++row;
+        }
+    }
+
+    // スティックの横の3ボタンと、スティックの押し込み。通知でしか届かないので、割り当てがなければ何も出さない。
+    spec.controls.append({"thumb_1", "Thumb 1", "—", "thumb", kCodeVendorButton + 0x01, "", "", 0.672, 0.06, 0.092, 0.115});
+    spec.controls.append({"thumb_2", "Thumb 2", "—", "thumb", kCodeVendorButton + 0x67, "", "", 0.776, 0.06, 0.092, 0.115});
+    spec.controls.append({"thumb_3", "Thumb 3", "—", "thumb", kCodeVendorButton + 0x68, "", "", 0.880, 0.06, 0.092, 0.115});
+    spec.controls.append({"stick_click", "Stick", "—", "thumb", kCodeVendorButton + 0x69, "", "", 0.776, 0.625, 0.092, 0.105});
+
+    // スティックを倒す向き（4方向と8方向で使う上下左右）。
+    spec.controls.append(
+        {"dpad_up", "↑", "Up", "thumb", kCodeStickUp, "", "4way,8way", 0.776, 0.265, 0.092, 0.105, KEY_UP});
+    spec.controls.append(
+        {"dpad_left", "←", "Left", "thumb", kCodeStickLeft, "", "4way,8way", 0.672, 0.385, 0.092, 0.105, KEY_LEFT});
+    spec.controls.append(
+        {"dpad_right", "→", "Right", "thumb", kCodeStickRight, "", "4way,8way", 0.880, 0.385, 0.092, 0.105, KEY_RIGHT});
+    spec.controls.append(
+        {"dpad_down", "↓", "Down", "thumb", kCodeStickDown, "", "4way,8way", 0.776, 0.505, 0.092, 0.105, KEY_DOWN});
+
+    // 8方向モードで加わる斜めの4方向。割り当てがなければ、隣り合う上下左右2つの割り当てを使う。
+    spec.controls.append({"dpad_up_left", "↖", "↑+←", "thumb", kCodeStickUpLeft, "", "8way", 0.672, 0.265, 0.092, 0.105});
+    spec.controls.append({"dpad_up_right", "↗", "↑+→", "thumb", kCodeStickUpRight, "", "8way", 0.880, 0.265, 0.092, 0.105});
+    spec.controls.append(
+        {"dpad_down_left", "↙", "↓+←", "thumb", kCodeStickDownLeft, "", "8way", 0.672, 0.505, 0.092, 0.105});
+    spec.controls.append(
+        {"dpad_down_right", "↘", "↓+→", "thumb", kCodeStickDownRight, "", "8way", 0.880, 0.505, 0.092, 0.105});
+
+    // アナログモードでは、スティックは機器自身のゲームパッドとしてそのまま届く。
+    spec.controls.append(
+        {"stick_analog", "Analog Stick", "Left Stick", "analog", kCodeStickAnalog, "", "analog", 0.672, 0.265, 0.300, 0.345});
+
+    return spec;
+}
+
+DeviceSpec makeViperV3Pro() {
+    DeviceSpec spec;
+    spec.id = "viper-v3-pro";
+    spec.name = "Razer Viper V3 Pro";
+    spec.kind = "mouse";
+    spec.vendorId = 0x1532;
+    // 製品ID 00c1: Viper V3 Pro（無線）、00c0: Viper V3 Pro（有線）、00b8: Viper V3 HyperSpeed。
+    spec.productIds = {0x00c1, 0x00c0, 0x00b8};
+    spec.receiverProductIds = {0x00c1, 0x00b8};
+    spec.nameMatches = {"viper v3 pro", "viper v3 hyperspeed", "viper v3"};
+    spec.configInterface = 0;
+    spec.reportInterface = 1;
+
+    // マウスの輪郭の上に並べる、上面のボタン。
+    spec.controls.append({"left", "Left Click", "Left Click", "top", BTN_LEFT, "", "", 0.26, 0.10, 0.17, 0.25});
+    spec.controls.append({"right", "Right Click", "Right Click", "top", BTN_RIGHT, "", "", 0.57, 0.10, 0.17, 0.25});
+
+    spec.controls.append({"scroll_up", "W-Up", "Wheel ↑", "wheel", kCodeScrollUp, "", "", 0.445, 0.08, 0.11, 0.09});
+    spec.controls.append({"middle", "Wheel", "Middle", "wheel", BTN_MIDDLE, "", "", 0.445, 0.19, 0.11, 0.10});
+    spec.controls.append({"scroll_down", "W-Dn", "Wheel ↓", "wheel", kCodeScrollDown, "", "", 0.445, 0.31, 0.11, 0.09});
+
+    // 左側面の親指ボタン。
+    spec.controls.append({"side_front", "Side Front", "Forward", "side", BTN_EXTRA, "", "", 0.06, 0.36, 0.17, 0.15});
+    spec.controls.append({"side_back", "Side Back", "Back", "side", BTN_SIDE, "", "", 0.06, 0.54, 0.17, 0.15});
+
+    // 底面のボタン。ドライバーモードでは通知でしか届かないので、割り当てがなければ何も出さない。
+    spec.controls.append({"dpi", "Bottom", "—", "top", kCodeVendorButton + 0x52, "", "", 0.43, 0.72, 0.14, 0.12});
+
+    return spec;
+}
+
+DeviceSpec makeNagaV3Pro() {
+    DeviceSpec spec;
+    spec.id = "naga-v3-pro";
+    spec.name = "Razer Naga V3 Pro";
+    spec.kind = "mouse";
+    spec.vendorId = 0x1532;
+    // 製品ID 00e8/00e7: Naga V3 Pro、00a8/00a7: Naga V2 Pro。
+    spec.productIds = {0x00e8, 0x00e7, 0x00a8, 0x00a7};
+    spec.receiverProductIds = {0x00e8, 0x00a8};
+    spec.nameMatches = {"naga v3 pro", "naga v2 pro", "naga pro"};
+    spec.sidePlates = {"2", "6", "12"};
+    spec.configInterface = 0;
+    spec.reportInterface = 1;
+    spec.rawMouseInterface = 0;
+
+    // 図の左半分に上面を置く。
+    spec.controls.append({"left", "Left", "Left", "top", BTN_LEFT, "", "", 0.085, 0.11, 0.105, 0.24});
+    spec.controls.append({"right", "Right", "Right", "top", BTN_RIGHT, "", "", 0.300, 0.11, 0.105, 0.24});
+
+    spec.controls.append({"scroll_up", "W-Up", "↑", "wheel", kCodeScrollUp, "", "", 0.198, 0.07, 0.094, 0.085});
+    spec.controls.append({"middle", "Wheel", "Mid", "wheel", BTN_MIDDLE, "", "", 0.198, 0.175, 0.094, 0.095});
+    spec.controls.append({"scroll_down", "W-Dn", "↓", "wheel", kCodeScrollDown, "", "", 0.198, 0.29, 0.094, 0.085});
+
+    // ここから下は、ドライバーモードでは通常の入力として届かないボタン。割り当てがなければ何も出さない。
+    spec.controls.append({"tilt_left", "Tilt L", "—", "wheel", kCodeTiltLeft, "", "", 0.125, 0.40, 0.115, 0.095});
+    spec.controls.append({"tilt_right", "Tilt R", "—", "wheel", kCodeTiltRight, "", "", 0.250, 0.40, 0.115, 0.095});
+
+    // ホイールの後ろに並ぶ2個。
+    spec.controls.append({"top_1", "Top 1", "—", "top", kCodeVendorButton + 0x54, "", "", 0.180, 0.53, 0.130, 0.10});
+    spec.controls.append({"top_2", "Top 2", "—", "top", kCodeVendorButton + 0xd2, "", "", 0.180, 0.66, 0.130, 0.10});
+    // 左ボタンの外側の縁に並ぶ2個。
+    spec.controls.append({"edge_1", "Edge 1", "—", "top", kCodeVendorButton + 0x20, "", "", 0.005, 0.11, 0.072, 0.115});
+    spec.controls.append({"edge_2", "Edge 2", "—", "top", kCodeVendorButton + 0x21, "", "", 0.005, 0.235, 0.072, 0.115});
+    // 右側面と底面。
+    spec.controls.append({"right_side", "R-Side", "—", "top", kCodeVendorButton + 0x59, "", "", 0.413, 0.17, 0.072, 0.13});
+    spec.controls.append({"bottom", "Bottom", "—", "top", kCodeVendorButton + 0x50, "", "", 0.180, 0.80, 0.130, 0.10});
+
+    // サイドプレート: 2ボタン（図の右半分）。
+    spec.controls.append({"p2_front", "Side 1", "Forward", "side", BTN_EXTRA, "2", "", 0.56, 0.30, 0.34, 0.18});
+    spec.controls.append({"p2_back", "Side 2", "Back", "side", BTN_SIDE, "2", "", 0.56, 0.52, 0.34, 0.18});
+
+    // サイドプレート: 6ボタン（2段 × 3列）。マウスの前側を左にして、番号は上の段を前から後ろへ、
+    // 下の段を後ろから前へと一周する。
+    const uint32_t p6Codes[6] = {KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6};
+    for (int i = 0; i < 6; ++i) {
+        const int row = i / 3;
+        const int col = row == 0 ? i : 5 - i;
+        spec.controls.append({QString("p6_%1").arg(i + 1), QString("S%1").arg(i + 1), QString::number(i + 1), "side",
+                              p6Codes[i], "6", "", 0.52 + col * 0.145, 0.28 + row * 0.22, 0.13, 0.19});
+    }
+
+    // サイドプレート: 12ボタン。実機と同じく、マウスの前側を左にした4列 × 3段で、
+    // 番号は前の列から順に、各列を下から上へ振る。
+    const uint32_t p12Codes[12] = {KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6,
+                                   KEY_7, KEY_8, KEY_9, KEY_0, KEY_MINUS, KEY_EQUAL};
+    const char *p12Defaults[12] = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="};
+    for (int i = 0; i < 12; ++i) {
+        const int col = i / 3;
+        const int row = 2 - i % 3;
+        spec.controls.append({QString("p12_%1").arg(i + 1), QString::number(i + 1), QString::fromLatin1(p12Defaults[i]),
+                              "side", p12Codes[i], "12", "", 0.513 + col * 0.111, 0.25 + row * 0.19, 0.10, 0.165});
+    }
+
+    return spec;
+}
+
+} // namespace
+
+const QList<DeviceSpec> &supportedDevices() {
+    static const QList<DeviceSpec> devices{makeTartarusV2Pro(), makeViperV3Pro(), makeNagaV3Pro()};
+    return devices;
+}
+
+const DeviceSpec *findDeviceSpec(const QString &deviceId) {
+    for (const auto &dev : supportedDevices()) {
+        if (dev.id == deviceId)
+            return &dev;
+    }
+    return nullptr;
+}
+
+const DeviceSpec *matchHardwareDevice(uint16_t vendorId, uint16_t productId, const QString &name) {
+    if (vendorId != 0x1532)
+        return nullptr;
+    for (const auto &dev : supportedDevices()) {
+        if (dev.productIds.contains(productId))
+            return &dev;
+    }
+    const QString lower = name.toLower();
+    for (const auto &dev : supportedDevices()) {
+        for (const auto &needle : dev.nameMatches) {
+            if (lower.contains(needle))
+                return &dev;
+        }
+    }
+    return nullptr;
+}
+
+QList<ControlSpec> controlsForVariant(const DeviceSpec &spec, const QString &sidePlate, const QString &stickMode) {
+    QList<ControlSpec> out;
+    for (const auto &ctrl : spec.controls) {
+        if ((ctrl.plate.isEmpty() || ctrl.plate == sidePlate) && matchesStickMode(ctrl.stickMode, stickMode))
+            out.append(ctrl);
+    }
+    return out;
+}
+
+const ControlSpec *findControl(const DeviceSpec &spec, const QString &controlId) {
+    for (const auto &ctrl : spec.controls) {
+        if (ctrl.id == controlId)
+            return &ctrl;
+    }
+    return nullptr;
+}
+
+const ControlSpec *findControlByEvdevCode(const DeviceSpec &spec, const QString &sidePlate, uint32_t code,
+                                          const QString &stickMode) {
+    for (const auto &ctrl : spec.controls) {
+        if ((ctrl.plate.isEmpty() || ctrl.plate == sidePlate) && matchesStickMode(ctrl.stickMode, stickMode)
+            && ctrl.evdevCode == code)
+            return &ctrl;
+    }
+    return nullptr;
+}
+
+const QList<KeyToken> &knownKeyTokens() {
+    static const QList<KeyToken> tokens = [] {
+        QList<KeyToken> list;
+        auto add = [&](const char *tok, const char *lbl, uint32_t code, int qtKey) {
+            list.append({QString::fromLatin1(tok), QString::fromLatin1(lbl), code, qtKey});
+        };
+
+        const struct {
+            const char *tok;
+            const char *lbl;
+            uint32_t code;
+            int qt;
+        } letters[] = {
+            {"KEY_A", "A", KEY_A, Qt::Key_A}, {"KEY_B", "B", KEY_B, Qt::Key_B}, {"KEY_C", "C", KEY_C, Qt::Key_C},
+            {"KEY_D", "D", KEY_D, Qt::Key_D}, {"KEY_E", "E", KEY_E, Qt::Key_E}, {"KEY_F", "F", KEY_F, Qt::Key_F},
+            {"KEY_G", "G", KEY_G, Qt::Key_G}, {"KEY_H", "H", KEY_H, Qt::Key_H}, {"KEY_I", "I", KEY_I, Qt::Key_I},
+            {"KEY_J", "J", KEY_J, Qt::Key_J}, {"KEY_K", "K", KEY_K, Qt::Key_K}, {"KEY_L", "L", KEY_L, Qt::Key_L},
+            {"KEY_M", "M", KEY_M, Qt::Key_M}, {"KEY_N", "N", KEY_N, Qt::Key_N}, {"KEY_O", "O", KEY_O, Qt::Key_O},
+            {"KEY_P", "P", KEY_P, Qt::Key_P}, {"KEY_Q", "Q", KEY_Q, Qt::Key_Q}, {"KEY_R", "R", KEY_R, Qt::Key_R},
+            {"KEY_S", "S", KEY_S, Qt::Key_S}, {"KEY_T", "T", KEY_T, Qt::Key_T}, {"KEY_U", "U", KEY_U, Qt::Key_U},
+            {"KEY_V", "V", KEY_V, Qt::Key_V}, {"KEY_W", "W", KEY_W, Qt::Key_W}, {"KEY_X", "X", KEY_X, Qt::Key_X},
+            {"KEY_Y", "Y", KEY_Y, Qt::Key_Y}, {"KEY_Z", "Z", KEY_Z, Qt::Key_Z},
+        };
+        for (const auto &k : letters)
+            add(k.tok, k.lbl, k.code, k.qt);
+
+        add("KEY_1", "1", KEY_1, Qt::Key_1);
+        add("KEY_2", "2", KEY_2, Qt::Key_2);
+        add("KEY_3", "3", KEY_3, Qt::Key_3);
+        add("KEY_4", "4", KEY_4, Qt::Key_4);
+        add("KEY_5", "5", KEY_5, Qt::Key_5);
+        add("KEY_6", "6", KEY_6, Qt::Key_6);
+        add("KEY_7", "7", KEY_7, Qt::Key_7);
+        add("KEY_8", "8", KEY_8, Qt::Key_8);
+        add("KEY_9", "9", KEY_9, Qt::Key_9);
+        add("KEY_0", "0", KEY_0, Qt::Key_0);
+        add("KEY_MINUS", "-", KEY_MINUS, Qt::Key_Minus);
+        add("KEY_EQUAL", "=", KEY_EQUAL, Qt::Key_Equal);
+        add("KEY_GRAVE", "`", KEY_GRAVE, Qt::Key_QuoteLeft);
+        add("KEY_LEFTBRACE", "[", KEY_LEFTBRACE, Qt::Key_BracketLeft);
+        add("KEY_RIGHTBRACE", "]", KEY_RIGHTBRACE, Qt::Key_BracketRight);
+        add("KEY_SEMICOLON", ";", KEY_SEMICOLON, Qt::Key_Semicolon);
+        add("KEY_APOSTROPHE", "'", KEY_APOSTROPHE, Qt::Key_Apostrophe);
+        add("KEY_COMMA", ",", KEY_COMMA, Qt::Key_Comma);
+        add("KEY_DOT", ".", KEY_DOT, Qt::Key_Period);
+        add("KEY_SLASH", "/", KEY_SLASH, Qt::Key_Slash);
+        add("KEY_BACKSLASH", "\\", KEY_BACKSLASH, Qt::Key_Backslash);
+
+        const uint32_t fCodes[24] = {
+            KEY_F1,  KEY_F2,  KEY_F3,  KEY_F4,  KEY_F5,  KEY_F6,  KEY_F7,  KEY_F8,
+            KEY_F9,  KEY_F10, KEY_F11, KEY_F12, KEY_F13, KEY_F14, KEY_F15, KEY_F16,
+            KEY_F17, KEY_F18, KEY_F19, KEY_F20, KEY_F21, KEY_F22, KEY_F23, KEY_F24,
+        };
+        for (int i = 0; i < 24; ++i) {
+            list.append({QString("KEY_F%1").arg(i + 1), QString("F%1").arg(i + 1), fCodes[i], Qt::Key_F1 + i});
+        }
+
+        add("KEY_ESC", "Esc", KEY_ESC, Qt::Key_Escape);
+        add("KEY_TAB", "Tab", KEY_TAB, Qt::Key_Tab);
+        add("KEY_ENTER", "Enter", KEY_ENTER, Qt::Key_Return);
+        add("KEY_SPACE", "Space", KEY_SPACE, Qt::Key_Space);
+        add("KEY_BACKSPACE", "Backspace", KEY_BACKSPACE, Qt::Key_Backspace);
+        add("KEY_DELETE", "Delete", KEY_DELETE, Qt::Key_Delete);
+        add("KEY_INSERT", "Insert", KEY_INSERT, Qt::Key_Insert);
+        add("KEY_HOME", "Home", KEY_HOME, Qt::Key_Home);
+        add("KEY_END", "End", KEY_END, Qt::Key_End);
+        add("KEY_PAGEUP", "Page Up", KEY_PAGEUP, Qt::Key_PageUp);
+        add("KEY_PAGEDOWN", "Page Down", KEY_PAGEDOWN, Qt::Key_PageDown);
+        add("KEY_UP", "Up", KEY_UP, Qt::Key_Up);
+        add("KEY_DOWN", "Down", KEY_DOWN, Qt::Key_Down);
+        add("KEY_LEFT", "Left", KEY_LEFT, Qt::Key_Left);
+        add("KEY_RIGHT", "Right", KEY_RIGHT, Qt::Key_Right);
+        add("KEY_CAPSLOCK", "Caps Lock", KEY_CAPSLOCK, Qt::Key_CapsLock);
+        add("KEY_LEFTCTRL", "Left Ctrl", KEY_LEFTCTRL, Qt::Key_Control);
+        add("KEY_LEFTSHIFT", "Left Shift", KEY_LEFTSHIFT, Qt::Key_Shift);
+        add("KEY_LEFTALT", "Left Alt", KEY_LEFTALT, Qt::Key_Alt);
+        add("KEY_LEFTMETA", "Super", KEY_LEFTMETA, Qt::Key_Meta);
+
+        add("BTN_LEFT", "Mouse Left", BTN_LEFT, 0);
+        add("BTN_RIGHT", "Mouse Right", BTN_RIGHT, 0);
+        add("BTN_MIDDLE", "Mouse Middle", BTN_MIDDLE, 0);
+        add("BTN_SIDE", "Mouse Back", BTN_SIDE, 0);
+        add("BTN_EXTRA", "Mouse Forward", BTN_EXTRA, 0);
+
+        add("KEY_MUTE", "Mute", KEY_MUTE, Qt::Key_VolumeMute);
+        add("KEY_VOLUMEDOWN", "Volume Down", KEY_VOLUMEDOWN, Qt::Key_VolumeDown);
+        add("KEY_VOLUMEUP", "Volume Up", KEY_VOLUMEUP, Qt::Key_VolumeUp);
+        add("KEY_PLAYPAUSE", "Play/Pause", KEY_PLAYPAUSE, Qt::Key_MediaTogglePlayPause);
+        add("KEY_NEXTSONG", "Next Track", KEY_NEXTSONG, Qt::Key_MediaNext);
+        add("KEY_PREVIOUSSONG", "Prev Track", KEY_PREVIOUSSONG, Qt::Key_MediaPrevious);
+
+        return list;
+    }();
+    return tokens;
+}
+
+const KeyToken *findKeyByToken(const QString &token) {
+    for (const auto &k : knownKeyTokens()) {
+        if (k.token == token)
+            return &k;
+    }
+    return nullptr;
+}
+
+const KeyToken *findKeyByQtKey(int qtKey) {
+    if (qtKey == 0)
+        return nullptr;
+    if (qtKey == Qt::Key_Enter)
+        qtKey = Qt::Key_Return;
+    if (qtKey == Qt::Key_Backtab)
+        qtKey = Qt::Key_Tab;
+    for (const auto &k : knownKeyTokens()) {
+        if (k.qtKey == qtKey)
+            return &k;
+    }
+    return nullptr;
+}
+
+uint32_t modifierTokenToEvdev(const QString &modifier) {
+    if (modifier == "Ctrl")
+        return KEY_LEFTCTRL;
+    if (modifier == "Shift")
+        return KEY_LEFTSHIFT;
+    if (modifier == "Alt")
+        return KEY_LEFTALT;
+    if (modifier == "Super")
+        return KEY_LEFTMETA;
+    return 0;
+}
+
+QString formatKeyCombo(const QStringList &modifiers, const QString &keyToken) {
+    QStringList parts;
+    static const QStringList kModifiers{"Ctrl", "Shift", "Alt", "Super"};
+    for (const QString &mod : kModifiers) {
+        if (modifiers.contains(mod))
+            parts << mod;
+    }
+    if (!keyToken.isEmpty()) {
+        if (const auto *tok = findKeyByToken(keyToken))
+            parts << tok->label;
+        else
+            parts << keyToken;
+    }
+    return parts.join("+");
+}
+
+} // namespace razermap

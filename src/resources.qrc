@@ -1,0 +1,17 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="Main.qml">Main.qml</file>
+        <file alias="DeviceCanvas.qml">DeviceCanvas.qml</file>
+        <file alias="BindingEditor.qml">BindingEditor.qml</file>
+        <file alias="ProfilePane.qml">ProfilePane.qml</file>
+        <file alias="ActionButton.qml">ActionButton.qml</file>
+        <file alias="SegmentedPicker.qml">SegmentedPicker.qml</file>
+        <file alias="StateDot.qml">StateDot.qml</file>
+        <file alias="InputBox.qml">InputBox.qml</file>
+        <file alias="ToggleSwitch.qml">ToggleSwitch.qml</file>
+        <file alias="razermap.svg">../share/razermap.svg</file>
+        <file alias="i18n/en.json">i18n/en.json</file>
+        <file alias="i18n/da.json">i18n/da.json</file>
+        <file alias="i18n/ja.json">i18n/ja.json</file>
+    </qresource>
+</RCC>

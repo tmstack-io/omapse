@@ -1,0 +1,1046 @@
+#include <QDir>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QRegularExpression>
+#include <QTemporaryDir>
+#include <QtTest>
+
+#include <linux/input-event-codes.h>
+
+#include "backend.h"
+#include "config.h"
+#include "devicemode.h"
+#include "devices.h"
+#include "dockprobe.h"
+#include "onboard.h"
+#include "razerreport.h"
+#include "evdevrunner.h"
+#include "hyprlandwatcher.h"
+#include "remapengine.h"
+#include "theme.h"
+#include "translator.h"
+
+namespace {
+
+bool write(const QString &path, const QByteArray &contents) {
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
+}
+
+int lines(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll().count('\n') : 0;
+}
+
+QQuickItem *item(QQuickItem *from, const QString &name) {
+    for (auto *child : from->childItems()) {
+        if (child->objectName() == name)
+            return child;
+        if (auto *found = item(child, name))
+            return found;
+    }
+    return nullptr;
+}
+
+/// 部品の中央を左ボタンで押す。表示されたばかりの部品は次の描画で配置されるので、1回描かせてから押す。
+void click(QQuickWindow *window, QQuickItem *target) {
+    QSignalSpy frame(window, &QQuickWindow::frameSwapped);
+    window->update();
+    QVERIFY(frame.wait());
+    const QPointF center = target->mapToScene(QPointF(target->width() / 2, target->height() / 2));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center.toPoint());
+}
+
+/// 文字列を1文字ずつ打つ。
+void type(QQuickWindow *window, const QByteArray &text) {
+    for (const char c : text)
+        QTest::keyClick(window, c);
+}
+
+QString fakeHyprctl(const QString &directory) {
+    const QString command = directory + "/hyprctl";
+    write(command, "#!/bin/bash\necho >> '" + directory.toUtf8() + "/calls'\ncat '" + directory.toUtf8()
+                       + "/response.json'\n");
+    QFile::setPermissions(command, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    return command;
+}
+
+QJsonObject readCatalog(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
+}
+
+QStringList placeholders(const QString &text) {
+    static const QRegularExpression placeholder("%L?(?:[1-9][0-9]?|n)");
+    QStringList found;
+    for (auto it = placeholder.globalMatch(text); it.hasNext();)
+        found << it.next().captured();
+    found.sort();
+    return found;
+}
+
+QMap<QString, bool> translatables(const QString &folder, QStringList *problems) {
+    QMap<QString, bool> found;
+    for (const QFileInfo &info : QDir(folder).entryInfoList({"*.qml", "*.js", "*.cpp", "*.h"}, QDir::Files)) {
+        QFile file(info.filePath());
+        if (!file.open(QIODevice::ReadOnly))
+            continue;
+        const QString code = QString::fromUtf8(file.readAll());
+        qsizetype i = 0;
+        auto literal = [&](QString *text) {
+            const QChar quote = code[i++];
+            for (; i < code.size() && code[i] != quote; ++i) {
+                if (code[i] == '\\' && i + 1 < code.size()) {
+                    const QChar escaped = code[++i];
+                    const int digits = escaped == 'u' ? 4 : escaped == 'x' ? 2 : 0;
+                    bool hex = false;
+                    const ushort unit = code.mid(i + 1, digits).toUShort(&hex, 16);
+                    if (digits && hex) {
+                        *text += QChar(unit);
+                        i += digits;
+                    } else {
+                        *text += escaped == 'n' ? QChar('\n') : escaped == 't' ? QChar('\t') : escaped;
+                    }
+                } else {
+                    *text += code[i];
+                }
+            }
+            ++i;
+        };
+        auto skipSpace = [&] {
+            while (i < code.size() && code[i].isSpace())
+                ++i;
+        };
+        while (i < code.size()) {
+            const QChar c = code[i];
+            if (code.mid(i, 2) == "//") {
+                i = code.indexOf('\n', i);
+                if (i < 0)
+                    break;
+            } else if (code.mid(i, 2) == "/*") {
+                i = code.indexOf("*/", i + 2);
+                if (i < 0)
+                    break;
+                i += 2;
+            } else if (c == '"' || c == '\'') {
+                QString skipped;
+                literal(&skipped);
+            } else if (c.isLetter() || c == '_') {
+                const qsizetype start = i;
+                while (i < code.size() && (code[i].isLetterOrNumber() || code[i] == '_'))
+                    ++i;
+                const QString word = code.mid(start, i - start);
+                skipSpace();
+                if ((word != "qsTr" && word != "tr") || i >= code.size() || code[i] != '(')
+                    continue;
+                ++i;
+                skipSpace();
+                if (i >= code.size() || (code[i] != '"' && code[i] != '\'')) {
+                    *problems << info.fileName() + ": not a literal: " + code.mid(start, 40);
+                    continue;
+                }
+                QString text;
+                do {
+                    literal(&text);
+                    skipSpace();
+                } while (i < code.size() && code[i] == '"');
+                int depth = 0, commas = 0;
+                while (i < code.size()) {
+                    const QChar d = code[i];
+                    if (d == '"' || d == '\'') {
+                        QString skipped;
+                        literal(&skipped);
+                        continue;
+                    }
+                    if (d == '(' || d == '[' || d == '{')
+                        ++depth;
+                    else if ((d == ')' || d == ']' || d == '}') && depth-- == 0)
+                        break;
+                    else if (d == ',' && depth == 0)
+                        ++commas;
+                    ++i;
+                }
+                found[text] = found.value(text) || commas >= 2;
+            } else {
+                ++i;
+            }
+        }
+    }
+    return found;
+}
+
+} // namespace
+
+class RazermapTests : public QObject {
+    Q_OBJECT
+
+private slots:
+    void initTestCase() { QQuickStyle::setStyle("Material"); }
+
+    void deviceCatalogMatchesThreeRazerModels() {
+        using namespace razermap;
+        QCOMPARE(supportedDevices().size(), 3);
+
+        const auto *tartarus = matchHardwareDevice(0x1532, 0x02eb, "Razer Tartarus V2 Pro");
+        QVERIFY(tartarus != nullptr);
+        QCOMPARE(tartarus->id, QString("tartarus-v2-pro"));
+
+        const auto *viper = matchHardwareDevice(0x1532, 0x00c1, "Razer Viper V3 Pro");
+        QVERIFY(viper != nullptr);
+        QCOMPARE(viper->id, QString("viper-v3-pro"));
+
+        const auto *naga = matchHardwareDevice(0x1532, 0x00e8, "Razer Naga V3 Pro");
+        QVERIFY(naga != nullptr);
+        QCOMPARE(naga->id, QString("naga-v3-pro"));
+        QCOMPARE(naga->sidePlates, (QStringList{"2", "6", "12"}));
+
+        const int nagaTop = controlsForVariant(*naga, "2").size() - 2;
+        QCOMPARE(controlsForVariant(*naga, "6").size(), nagaTop + 6);
+        QCOMPARE(controlsForVariant(*naga, "12").size(), nagaTop + 12);
+
+        // 6ボタンのプレートは番号が一周するので、4番は3番の下、6番は1番の下にある。
+        QCOMPARE(findControl(*naga, "p6_4")->x, findControl(*naga, "p6_3")->x);
+        QCOMPARE(findControl(*naga, "p6_6")->x, findControl(*naga, "p6_1")->x);
+        QVERIFY(findControl(*naga, "p6_4")->y > findControl(*naga, "p6_3")->y);
+
+        // 設定命令を送る先と通知が届く先は、実機で確かめたインターフェース。
+        QCOMPARE(tartarus->configInterface, 3);
+        QCOMPARE(tartarus->reportInterface, 1);
+        QCOMPARE(naga->rawMouseInterface, 0);
+        // 通知でしか届かないボタンは、機器が送る番号を合成の入力コードに持つ。
+        QCOMPARE(findControl(*tartarus, "stick_click")->evdevCode, kCodeVendorButton + 0x69);
+        QCOMPARE(findControl(*viper, "dpi")->evdevCode, kCodeVendorButton + 0x52);
+        QCOMPARE(findControl(*naga, "top_2")->evdevCode, kCodeVendorButton + 0xd2);
+        // Tartarusの27キーは、印字の番号の順に初期値のキーが届く。
+        QCOMPARE(findControl(*tartarus, "k01")->evdevCode, uint32_t(KEY_GRAVE));
+        QCOMPARE(findControl(*tartarus, "k27")->evdevCode, uint32_t(KEY_SPACE));
+
+        // レシーバーの番号は、その機器の製品番号の一部。
+        QVERIFY(tartarus->receiverProductIds.isEmpty());
+        QCOMPARE(viper->receiverProductIds, (QList<uint16_t>{0x00c1, 0x00b8}));
+        for (const auto &spec : supportedDevices())
+            for (const uint16_t pid : spec.receiverProductIds)
+                QVERIFY(spec.productIds.contains(pid));
+    }
+
+    void udevRuleCoversEverySupportedProduct() {
+        using namespace razermap;
+        QFile file(QFINDTESTDATA("../share/70-razermap.rules"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QString rules = QString::fromUtf8(file.readAll());
+        const auto match = QRegularExpression("SUBSYSTEM==\"input\".*ATTRS\\{idProduct\\}==\"([0-9a-f|]+)\"").match(rules);
+        QVERIFY(match.hasMatch());
+        const QStringList allowed = match.captured(1).split('|');
+
+        QStringList wanted{QString::number(kMouseDockProProductId, 16).rightJustified(4, '0')};
+        for (const auto &spec : supportedDevices())
+            for (const uint16_t pid : spec.productIds)
+                wanted << QString::number(pid, 16).rightJustified(4, '0');
+        for (const QString &pid : wanted)
+            QVERIFY2(allowed.contains(pid), qPrintable(pid));
+        QCOMPARE(allowed.size(), wanted.size());
+
+        // hidrawの行も同じ製品を許可する。
+        const auto hidraw = QRegularExpression("SUBSYSTEM==\"hidraw\".*ATTRS\\{idProduct\\}==\"([0-9a-f|]+)\"").match(rules);
+        QVERIFY(hidraw.hasMatch());
+        QCOMPARE(hidraw.captured(1), match.captured(1));
+    }
+
+    void configSavesAtomicallyAndReloads() {
+        using namespace razermap;
+        QTemporaryDir dir;
+        const QString path = dir.filePath("razermap/config.json");
+
+        AppConfig cfg = AppConfig::makeDefault();
+        auto &tartarus = cfg.devices["tartarus-v2-pro"];
+        Profile gaming;
+        gaming.id = "gaming";
+        gaming.name = "Gaming";
+        gaming.appRules = {"steam_app_*", "cs2"};
+        gaming.stickMode = "analog";
+        gaming.analogStick = "right";
+        gaming.stickRotated = true;
+        gaming.bindings.insert("k01", {ActionKind::KeyCombo, {"Ctrl", "Shift"}, "KEY_T"});
+        gaming.bindings.insert("k02", {ActionKind::Disabled, {}, {}});
+        tartarus.profiles.append(gaming);
+        tartarus.activeProfileId = "gaming";
+        cfg.devices["naga-v3-pro"].sidePlate = "6";
+
+        QString err;
+        QVERIFY2(cfg.save(path, &err), qPrintable(err));
+        const AppConfig loaded = AppConfig::load(path, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+
+        QCOMPARE(loaded.devices["naga-v3-pro"].sidePlate, QString("6"));
+        const Profile *reloaded = loaded.devices["tartarus-v2-pro"].findProfile("gaming");
+        QVERIFY(reloaded != nullptr);
+        QCOMPARE(reloaded->appRules, (QStringList{"steam_app_*", "cs2"}));
+        QCOMPARE(reloaded->stickMode, QString("analog"));
+        QCOMPARE(reloaded->analogStick, QString("right"));
+        QVERIFY(reloaded->stickRotated);
+        QVERIFY(!loaded.devices["tartarus-v2-pro"].defaultProfile()->stickRotated);
+        QCOMPARE(reloaded->bindings["k01"].displayText(), QString("Ctrl+Shift+T"));
+        QCOMPARE(reloaded->bindings["k02"].kind, ActionKind::Disabled);
+        QVERIFY(reloaded->matchesWindow("steam_app_730"));
+        QVERIFY(reloaded->matchesWindow("CS2"));
+        QVERIFY(!reloaded->matchesWindow("firefox"));
+    }
+
+    void remapEngineTranslatesAndPreventsStuckKeys() {
+        using namespace razermap;
+        const auto *tartarus = findDeviceSpec("tartarus-v2-pro");
+        QVERIFY(tartarus != nullptr);
+
+        Profile p1;
+        p1.id = "p1";
+        p1.bindings.insert("k02", {ActionKind::KeyCombo, {"Ctrl"}, "KEY_C"});
+        p1.bindings.insert("k03", {ActionKind::Disabled, {}, {}});
+        p1.bindings.insert("thumb_2", {ActionKind::KeyCombo, {}, "KEY_F13"});
+
+        Profile p2;
+        p2.id = "p2";
+        p2.bindings.insert("k02", {ActionKind::KeyCombo, {"Super"}, "KEY_2"});
+
+        RemapEngine engine(tartarus);
+        engine.setProfile(p1);
+
+        // k02（KEY_1）を押すと、Ctrl押下 + C押下 + SYNを出す。
+        QString ctrlId;
+        const auto down = engine.processKey(KEY_1, 1, &ctrlId);
+        QCOMPARE(ctrlId, QString("k02"));
+        QCOMPARE(down.size(), 3);
+        QCOMPARE(down[0], (OutputEvent{EV_KEY, KEY_LEFTCTRL, 1}));
+        QCOMPARE(down[1], (OutputEvent{EV_KEY, KEY_C, 1}));
+
+        // KEY_1を物理的に押したまま、プロファイルを切り替える。
+        engine.setProfile(p2);
+
+        // KEY_1を離したら、Super+2ではなく、押したときのC + Ctrlを離す。
+        const auto up = engine.processKey(KEY_1, 0);
+        QCOMPARE(up.size(), 3);
+        QCOMPARE(up[0], (OutputEvent{EV_KEY, KEY_C, 0}));
+        QCOMPARE(up[1], (OutputEvent{EV_KEY, KEY_LEFTCTRL, 0}));
+
+        // 無効にしたキー（k03 = KEY_2）は、押しても離しても何も出さない。
+        engine.setProfile(p1);
+        QVERIFY(engine.processKey(KEY_2, 1).isEmpty());
+        QVERIFY(engine.processKey(KEY_2, 0).isEmpty());
+
+        // 割り当てのないキーは、そのまま通す。
+        const auto plain = engine.processKey(KEY_Q, 1, &ctrlId);
+        QCOMPARE(ctrlId, QString("k08"));
+        QCOMPARE(plain[0], (OutputEvent{EV_KEY, KEY_Q, 1}));
+        engine.processKey(KEY_Q, 0);
+
+        // 通知で届くボタンは、割り当てたキーを出す。割り当てがなければ何も出さない。
+        const auto thumb = engine.processKey(kCodeVendorButton + 0x67, 1, &ctrlId);
+        QCOMPARE(ctrlId, QString("thumb_2"));
+        QCOMPARE(thumb[0], (OutputEvent{EV_KEY, KEY_F13, 1}));
+        QCOMPARE(engine.processKey(kCodeVendorButton + 0x67, 0)[0], (OutputEvent{EV_KEY, KEY_F13, 0}));
+        QVERIFY(engine.processKey(kCodeVendorButton + 0x68, 1, &ctrlId).isEmpty());
+        QCOMPARE(ctrlId, QString("thumb_3"));
+        QVERIFY(engine.processKey(kCodeVendorButton + 0x68, 0).isEmpty());
+        // 機器の定義にない番号は捨てる。
+        QVERIFY(engine.processKey(kCodeVendorButton + 0x7f, 1, &ctrlId).isEmpty());
+        QVERIFY(ctrlId.isEmpty());
+
+        // 音量アップに割り当てたホイール上は、1回の押下と解放を出し、高分解能スクロールを捨てる。
+        const auto *viper = findDeviceSpec("viper-v3-pro");
+        Profile wheelProfile;
+        wheelProfile.bindings.insert("scroll_up", {ActionKind::KeyCombo, {}, "KEY_VOLUMEUP"});
+        RemapEngine mouse(viper);
+        mouse.setProfile(wheelProfile);
+        const auto wheel = mouse.processRel(REL_WHEEL, 1, &ctrlId);
+        QCOMPARE(ctrlId, QString("scroll_up"));
+        QCOMPARE(wheel.size(), 4);
+        QCOMPARE(wheel[0], (OutputEvent{EV_KEY, KEY_VOLUMEUP, 1}));
+        QCOMPARE(wheel[2], (OutputEvent{EV_KEY, KEY_VOLUMEUP, 0}));
+        QVERIFY(mouse.processRel(REL_WHEEL_HI_RES, 120).isEmpty());
+
+        // Nagaのチルトは合成の入力として届く。
+        const auto *naga = findDeviceSpec("naga-v3-pro");
+        Profile tiltProfile;
+        tiltProfile.bindings.insert("tilt_left", {ActionKind::KeyCombo, {}, "KEY_F14"});
+        RemapEngine nagaEngine(naga);
+        nagaEngine.setProfile(tiltProfile, "12");
+        QCOMPARE(nagaEngine.processKey(kCodeTiltLeft, 1, &ctrlId)[0], (OutputEvent{EV_KEY, KEY_F14, 1}));
+        QCOMPARE(ctrlId, QString("tilt_left"));
+        QCOMPARE(nagaEngine.releaseAll()[0], (OutputEvent{EV_KEY, KEY_F14, 0}));
+
+        // 同じキーを送るサイドボタンは、付いているプレートの割り当てで変換する。
+        Profile plates;
+        plates.bindings.insert("p12_1", {ActionKind::KeyCombo, {}, "KEY_F15"});
+        plates.bindings.insert("p6_1", {ActionKind::KeyCombo, {}, "KEY_F16"});
+        nagaEngine.setProfile(plates, "12");
+        QCOMPARE(nagaEngine.processKey(KEY_1, 1, &ctrlId)[0], (OutputEvent{EV_KEY, KEY_F15, 1}));
+        QCOMPARE(ctrlId, QString("p12_1"));
+        // 押している途中でプレートが変わっても、押したときのキーを離す。
+        nagaEngine.setProfile(plates, "6");
+        QCOMPARE(nagaEngine.processKey(KEY_1, 0)[0], (OutputEvent{EV_KEY, KEY_F15, 0}));
+        QCOMPARE(nagaEngine.processKey(KEY_1, 1, &ctrlId)[0], (OutputEvent{EV_KEY, KEY_F16, 1}));
+        QCOMPARE(ctrlId, QString("p6_1"));
+        nagaEngine.processKey(KEY_1, 0);
+        // プレートが付いていなければ、どのプレートの割り当ても使わない。
+        nagaEngine.setProfile(plates, "none");
+        QCOMPARE(nagaEngine.processKey(KEY_1, 1, &ctrlId)[0], (OutputEvent{EV_KEY, KEY_1, 1}));
+        QVERIFY(ctrlId.isEmpty());
+    }
+
+    void stickAxesBecomeDirectionKeys() {
+        using namespace razermap;
+        const auto *tartarus = findDeviceSpec("tartarus-v2-pro");
+        QVERIFY(tartarus != nullptr);
+        const int fixed = 27 + 4; // 27キーと、横の3ボタン、スティックの押し込み
+        QCOMPARE(controlsForVariant(*tartarus, {}, "4way").size(), fixed + 4);
+        QCOMPARE(controlsForVariant(*tartarus, {}, "8way").size(), fixed + 8);
+        QCOMPARE(controlsForVariant(*tartarus, {}, "analog").size(), fixed + 1);
+
+        RemapEngine engine(tartarus);
+        QString sector;
+
+        // 4方向: 割り当てがなければ矢印キーを出す。少し倒しただけでは出さない。
+        Profile p4;
+        p4.id = "four";
+        engine.setProfile(p4);
+        QVERIFY(engine.processStickAxis(ABS_Y, -8000, &sector).isEmpty());
+        const auto up = engine.processStickAxis(ABS_Y, -30000, &sector);
+        QCOMPARE(sector, QString("dpad_up"));
+        QCOMPARE(up[0], (OutputEvent{EV_KEY, KEY_UP, 1}));
+        // 出力先が左のときは、右スティックの軸を見ない。
+        QVERIFY(engine.processStickAxis(ABS_RX, 30000).isEmpty());
+        // 戻りきる手前までは押したままにし、中央で離す。
+        QVERIFY(engine.processStickAxis(ABS_Y, -14000).isEmpty());
+        const auto center = engine.processStickAxis(ABS_Y, 0, &sector);
+        QVERIFY(sector.isEmpty());
+        QCOMPARE(center[0], (OutputEvent{EV_KEY, KEY_UP, 0}));
+
+        // 8方向: 割り当てのある斜めはそれだけを出し、上下左右へ戻るときも押し残しがない。
+        Profile p8;
+        p8.id = "eight";
+        p8.stickMode = "8way";
+        p8.analogStick = "right";
+        p8.bindings.insert("dpad_up", {ActionKind::KeyCombo, {}, "KEY_W"});
+        p8.bindings.insert("dpad_right", {ActionKind::KeyCombo, {}, "KEY_D"});
+        p8.bindings.insert("dpad_up_right", {ActionKind::KeyCombo, {"Ctrl"}, "KEY_F15"});
+        engine.setProfile(p8);
+
+        // 出力先が右なので、右スティックの軸を見る。
+        QVERIFY(engine.processStickAxis(ABS_Y, -30000).isEmpty());
+        const auto upOnly = engine.processStickAxis(ABS_RY, -30000, &sector);
+        QCOMPARE(sector, QString("dpad_up"));
+        QCOMPARE(upOnly[0], (OutputEvent{EV_KEY, KEY_W, 1}));
+
+        // 右へも倒すと斜めのdpad_up_rightになる: Wを離し、Ctrl+F15を押す。
+        const auto diag = engine.processStickAxis(ABS_RX, 30000, &sector);
+        QCOMPARE(sector, QString("dpad_up_right"));
+        QCOMPARE(diag.size(), 4);
+        QCOMPARE(diag[0], (OutputEvent{EV_KEY, KEY_W, 0}));
+        QCOMPARE(diag[1], (OutputEvent{EV_KEY, KEY_LEFTCTRL, 1}));
+        QCOMPARE(diag[2], (OutputEvent{EV_KEY, KEY_F15, 1}));
+
+        // 横を戻すとdpad_upへ戻る: F15+Ctrlを離し、Wを押す。
+        const auto backUp = engine.processStickAxis(ABS_RX, 0, &sector);
+        QCOMPARE(sector, QString("dpad_up"));
+        QCOMPARE(backUp[0], (OutputEvent{EV_KEY, KEY_F15, 0}));
+        QCOMPARE(backUp[1], (OutputEvent{EV_KEY, KEY_LEFTCTRL, 0}));
+        QCOMPARE(backUp[2], (OutputEvent{EV_KEY, KEY_W, 1}));
+        engine.processStickAxis(ABS_RY, 0);
+
+        // 割り当てのない斜め（下 + 左）は、隣り合う上下左右の両方を出す。
+        engine.processStickAxis(ABS_RY, 30000);
+        const auto unboundDiag = engine.processStickAxis(ABS_RX, -30000, &sector);
+        QCOMPARE(sector, QString("dpad_down_left"));
+        QCOMPARE(unboundDiag[0], (OutputEvent{EV_KEY, KEY_LEFT, 1}));
+
+        // 倒している途中でアナログモードに変えると、押したままのキーを離す。以後は軸を見ない。
+        Profile pAnalog;
+        pAnalog.id = "analog";
+        pAnalog.stickMode = "analog";
+        pAnalog.analogStick = "right";
+        const auto cleanup = engine.setProfile(pAnalog);
+        QCOMPARE(cleanup.size(), 3);
+        QCOMPARE(cleanup[0], (OutputEvent{EV_KEY, KEY_LEFT, 0}));
+        QCOMPARE(cleanup[1], (OutputEvent{EV_KEY, KEY_DOWN, 0}));
+        QVERIFY(engine.processStickAxis(ABS_RY, -30000, &sector).isEmpty());
+        QVERIFY(sector.isEmpty());
+    }
+
+    void deviceCommandsMatchTheHardware() {
+        using namespace razermap;
+        // 実機に送って成功した命令と同じ並び。
+        QCOMPARE(buildRazerReport(deviceModeCommand(true)).left(10), QByteArray::fromHex("001f000000020004" "0300"));
+        QCOMPARE(buildRazerReport(deviceModeCommand(false)).left(10), QByteArray::fromHex("001f000000020004" "0000"));
+        QCOMPARE(buildRazerReport(stickDirectionCommand(true)).left(10), QByteArray::fromHex("001f000000020245" "0101"));
+        // 出力先の値は、00が右スティック、01が左スティック。
+        QCOMPARE(buildRazerReport(stickOutputCommand(true)).left(10), QByteArray::fromHex("001f000000020244" "0100"));
+        QCOMPARE(buildRazerReport(stickOutputCommand(false)).left(10), QByteArray::fromHex("001f000000020244" "0101"));
+        // 読んだ値は、同じ項目へそのまま書き戻す。
+        QCOMPARE(buildRazerReport(stickDirectionQuery()).left(10), QByteArray::fromHex("001f0000000202c5" "0100"));
+        QCOMPARE(buildRazerReport(stickRestoreCommand(stickOutputQuery(), 1)), buildRazerReport(stickOutputCommand(false)));
+
+        // サイドパネルの種類は、実機が返した値で見分ける。
+        QCOMPARE(buildRazerReport(sidePanelQuery()).left(9), QByteArray::fromHex("001f0000000100b9" "00"));
+        QCOMPARE(sidePlateFromPanelType(0x03), QString("12"));
+        QCOMPARE(sidePlateFromPanelType(0x04), QString("6"));
+        QCOMPARE(sidePlateFromPanelType(0x01), QString("2"));
+        QCOMPARE(sidePlateFromPanelType(0x00), QString("none"));
+        QVERIFY(sidePlateFromPanelType(0x02).isEmpty());
+    }
+
+    void sysfsScannerFiltersJoystickNodes() {
+        using namespace razermap;
+        QTemporaryDir dir;
+        auto makeNode = [&](const QString &ev, const QByteArray &vid, const QByteArray &pid, const QByteArray &name,
+                            const QByteArray &evCap, const QByteArray &relCap) {
+            const QString base = dir.filePath("sys/" + ev + "/device");
+            QVERIFY(QDir().mkpath(base + "/id"));
+            QVERIFY(QDir().mkpath(base + "/capabilities"));
+            QVERIFY(write(base + "/id/vendor", vid + "\n"));
+            QVERIFY(write(base + "/id/product", pid + "\n"));
+            QVERIFY(write(base + "/name", name + "\n"));
+            QVERIFY(write(base + "/capabilities/ev", evCap + "\n"));
+            QVERIFY(write(base + "/capabilities/rel", relCap + "\n"));
+        };
+        // 実機のTartarus V2 Proが持つ、キーボード・マウス・仮想Xboxジョイスティックのノード。
+        makeNode("event14", "1532", "02eb", "Razer Razer Tartarus V2 Pro Keyboard", "12001f", "1040");
+        makeNode("event15", "1532", "02eb", "Razer Razer Tartarus V2 Pro Mouse", "17", "903");
+        makeNode("event25", "1532", "02eb", "Generic X-Box pad", "20000b", "0");
+        // Viper V3 Proのマウスのノード。
+        makeNode("event4", "1532", "00c1", "Razer Razer Viper V3 Pro", "17", "903");
+
+        // Mouse Dock Pro: 入力ノードと、インターフェースごとのhidraw。
+        makeNode("event19", "1532", "00a4", "Razer Razer Mouse Dock Pro", "17", "903");
+        makeNode("event20", "1532", "00a4", "Razer Razer Mouse Dock Pro Keyboard", "12001f", "1040");
+        auto makeHidraw = [&](const QString &name, const QByteArray &hidId, const QByteArray &interface) {
+            const QString base = dir.filePath("sys/hidraw/" + name);
+            QVERIFY(QDir().mkpath(base + "/device"));
+            QVERIFY(write(base + "/device/uevent", "DRIVER=hid-generic\nHID_ID=" + hidId + "\n"));
+            QVERIFY(write(base + "/bInterfaceNumber", interface + "\n"));
+        };
+        makeHidraw("hidraw3", "0003:00001532:000002EB", "03");
+        makeHidraw("hidraw4", "0003:00001532:000000A4", "01");
+        makeHidraw("hidraw5", "0003:00001532:000000A4", "00");
+        // 読めるノードと読めないノードを区別する。event4だけ実体を置く。
+        QVERIFY(QDir().mkpath(dir.filePath("dev")));
+        QVERIFY(write(dir.filePath("dev/event4"), ""));
+
+        const ScanResult scan = EvdevRunner::scanSysfs(dir.filePath("sys"), dir.filePath("dev"),
+                                                       dir.filePath("sys/hidraw"), dir.filePath("dev"));
+        const auto &found = scan.devices;
+        QVERIFY(found.contains("tartarus-v2-pro"));
+        QVERIFY(found.contains("viper-v3-pro"));
+        QCOMPARE(found["tartarus-v2-pro"].eventPaths.size(), 2);
+        QVERIFY(!found["tartarus-v2-pro"].eventPaths.contains(dir.filePath("dev/event25")));
+        // ゲームパッドのノードは、読めるときだけスティックの軸の読み取りに使う。
+        QVERIFY(found["tartarus-v2-pro"].stickPath.isEmpty());
+        QCOMPARE(found["tartarus-v2-pro"].hidrawPaths, (QMap<int, QString>{{3, dir.filePath("dev/hidraw3")}}));
+        QVERIFY(found["tartarus-v2-pro"].unreadablePaths.contains(dir.filePath("dev/hidraw3")));
+        QCOMPARE(found["tartarus-v2-pro"].link, DeviceLink::Wired);
+        QVERIFY(!found["tartarus-v2-pro"].readable());
+        QCOMPARE(found["viper-v3-pro"].link, DeviceLink::Receiver);
+        QVERIFY(found["viper-v3-pro"].readable());
+
+        // Dockのノードは、問い合わせるまでどの機器にも入れない。
+        QVERIFY(!found.contains("naga-v3-pro"));
+        QCOMPARE(scan.dock.eventPaths, (QStringList{dir.filePath("dev/event19"), dir.filePath("dev/event20")}));
+        QCOMPARE(scan.dock.hidrawPath, dir.filePath("dev/hidraw5"));
+
+        // 登録枠のうち、対応機種で応答中のものを選ぶ。
+        const QList<DockSlot> paired{{0x00ab, true}, {0x00c1, false}, {0x00e8, true}};
+        const DockSlot *slot = EvdevRunner::chooseDockSlot(paired);
+        QVERIFY(slot);
+        QCOMPARE(slot->productId, uint16_t(0x00e8));
+        QCOMPARE(EvdevRunner::chooseDockSlot({{0x00c1, false}})->productId, uint16_t(0x00c1));
+        QVERIFY(!EvdevRunner::chooseDockSlot({{0x00ab, true}}));
+
+        const auto docked = EvdevRunner::withDockedMouse(scan, {0x00e8, false});
+        QCOMPARE(docked["naga-v3-pro"].link, DeviceLink::Dock);
+        QVERIFY(!docked["naga-v3-pro"].mouseAvailable);
+        QCOMPARE(docked["naga-v3-pro"].eventPaths, scan.dock.eventPaths);
+        // Dock経由のマウスには、Dockのhidrawで命令を送る。
+        QCOMPARE(docked["naga-v3-pro"].hidrawPaths.value(0), dir.filePath("dev/hidraw5"));
+        QVERIFY(!docked["naga-v3-pro"].readable());
+
+        // 自分のレシーバーでも見えている機器は、レシーバーの扱いのまま、Dockのノードも加わる。
+        const auto both = EvdevRunner::withDockedMouse(scan, {0x00c1, true});
+        QCOMPARE(both["viper-v3-pro"].link, DeviceLink::Receiver);
+        QCOMPARE(both["viper-v3-pro"].eventPaths.size(), 3);
+        QVERIFY(!both["viper-v3-pro"].readable());
+    }
+
+    void dockSlotQueryMatchesTheHardware() {
+        using namespace razermap;
+        const QByteArray query = buildDockSlotQuery();
+        QCOMPARE(query.size(), 90);
+        QCOMPARE(query.left(8), QByteArray::fromHex("003f0000001f00bf"));
+        QCOMPARE(query.mid(88), QByteArray::fromHex("a000"));
+
+        // 実機（Naga V3 Proを登録したMouse Dock Pro）が返した応答。
+        QByteArray response = QByteArray::fromHex("023f0000001f00bf" "020000e800ffff").leftJustified(90, '\0');
+        const DockQueryResult away = parseDockSlotResponse(response);
+        QVERIFY2(away.error.isEmpty(), qPrintable(away.error));
+        QCOMPARE(away.paired, (QList<DockSlot>{{0x00e8, false}}));
+
+        response[9] = 1;
+        QCOMPARE(parseDockSlotResponse(response).paired, (QList<DockSlot>{{0x00e8, true}}));
+
+        // 失敗の応答、途中で切れた枠の一覧、長さ違いはエラーにする。
+        response[0] = 3;
+        QVERIFY(!parseDockSlotResponse(response).error.isEmpty());
+        response[0] = 2;
+        response[5] = 3;
+        QVERIFY(!parseDockSlotResponse(response).error.isEmpty());
+        QVERIFY(!parseDockSlotResponse(response.left(64)).error.isEmpty());
+    }
+
+    void onboardCommandsMatchTheHardware() {
+        using namespace razermap;
+        // Synapseと実機（Dock経由のNaga V3 Pro）のやり取りを記録したもの。
+        const QByteArray request = QByteArray::fromHex("00000000000a028c033400").leftJustified(88, '\0') + QByteArray::fromHex("b300");
+        const QByteArray response = QByteArray::fromHex("02000000000a028c0334000202003000").leftJustified(88, '\0') + QByteArray::fromHex("8300");
+        const RazerCommand query = assignmentQuery(0x00, 3, 0x34, 0);
+        QCOMPARE(buildRazerReport(query), request);
+
+        const RazerReply reply = parseRazerReply(response, query);
+        QVERIFY2(reply.error.isEmpty(), qPrintable(reply.error));
+        ButtonAssignment assignment;
+        QString error;
+        QVERIFY2(parseAssignment(reply.arguments, 3, 0x34, 0, &assignment, &error), qPrintable(error));
+        QCOMPARE(assignment, (ButtonAssignment{3, 0x34, 0, 0x02, 2, QByteArray::fromHex("0030000000")}));
+        QCOMPARE(assignmentKindName(assignment.kind), QString("key"));
+
+        // 別のボタンへの応答は受け付けない。
+        QVERIFY(!parseAssignment(reply.arguments, 3, 0x35, 0, &assignment, &error));
+
+        const QByteArray listRequest = QByteArray::fromHex("0011000000500581").leftJustified(88, '\0') + QByteArray::fromHex("d400");
+        const QByteArray listResponse = QByteArray::fromHex("021100000004058105010203").leftJustified(88, '\0') + QByteArray::fromHex("8500");
+        QCOMPARE(buildRazerReport(profileListQuery(0x11)), listRequest);
+        const RazerReply list = parseRazerReply(listResponse, profileListQuery(0x11));
+        QVERIFY2(list.error.isEmpty(), qPrintable(list.error));
+        QCOMPARE(parseProfileList(list.arguments), (QList<uint8_t>{1, 2, 3}));
+
+        // 本体が応答しない（04）、別の命令への応答、チェックサムの不一致、長さ違いはエラーにする。
+        QByteArray bad = response;
+        bad[0] = 4;
+        QVERIFY(!parseRazerReply(bad, query).error.isEmpty());
+        QVERIFY(!parseRazerReply(response, assignmentQuery(0x01, 3, 0x34, 0)).error.isEmpty());
+        QVERIFY(!parseRazerReply(listResponse, query).error.isEmpty());
+        bad = response;
+        bad[14] = 0x31;
+        QVERIFY(!parseRazerReply(bad, query).error.isEmpty());
+        QVERIFY(!parseRazerReply(response.left(64), query).error.isEmpty());
+
+        // 割り当てを持つボタンは33個で、IDは重ならない。
+        QSet<uint8_t> ids;
+        for (const OnboardButton &button : nagaV3ProOnboardButtons())
+            ids.insert(button.id);
+        QCOMPARE(ids.size(), 33);
+    }
+
+    void backendReportsAnUnreadableConfig() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.filePath("config.json"), "{ not json"));
+        Backend broken(dir.filePath("config.json"), false);
+        QCOMPARE(broken.problems().size(), 1);
+        QVERIFY(broken.problems().first().startsWith("Could not read config: "));
+
+        Backend fine(dir.filePath("missing.json"), false);
+        QVERIFY(fine.problems().isEmpty());
+        QVERIFY(fine.permissionOk());
+    }
+
+    void backendAutoSwitchesProfileOnHyprlandWindowEvent() {
+        QTemporaryDir dir, hypr;
+        const QString cmd = fakeHyprctl(hypr.path());
+        QVERIFY(write(hypr.filePath("response.json"), R"({"class":"foot","title":"~"})"));
+        QLocalServer server;
+        QVERIFY(server.listen(hypr.filePath("events.sock")));
+
+        Backend backend(dir.filePath("config.json"), false, nullptr, cmd, server.fullServerName());
+        QTRY_VERIFY(server.hasPendingConnections());
+        QLocalSocket *client = server.nextPendingConnection();
+        QTRY_COMPARE(backend.activeWindowClass(), QString("foot"));
+
+        // 新しいプロファイルは編集対象になるが、使用中のプロファイルは変えない。
+        const QString browserId = backend.addProfile("Browser", "firefox, chromium");
+        QVERIFY(!browserId.isEmpty());
+        QCOMPARE(backend.editProfileId(), browserId);
+        QCOMPARE(backend.editProfileRules(), QStringList({"firefox", "chromium"}));
+        QCOMPARE(backend.inUseProfileId(), QString("default"));
+
+        // フォーカスが移ると使用中のプロファイルだけが変わり、編集対象は変わらない。
+        backend.selectProfile("default");
+        client->write("activewindow>>firefox,Docs\n");
+        client->flush();
+        QTRY_COMPARE(backend.activeWindowClass(), QString("firefox"));
+        QCOMPARE(backend.inUseProfileId(), browserId);
+        QCOMPARE(backend.editProfileId(), QString("default"));
+        QCOMPARE(backend.lastAppClass(), QString("firefox"));
+
+        client->write("activewindow>>foot,Shell\n");
+        client->flush();
+        QTRY_COMPARE(backend.inUseProfileId(), QString("default"));
+
+        // Razermap自身にフォーカスが移っても、直前のアプリを覚えている。
+        client->write("activewindow>>razermap,Razermap\n");
+        client->flush();
+        QTRY_COMPARE(backend.activeWindowClass(), QString("razermap"));
+        QCOMPARE(backend.lastAppClass(), QString("foot"));
+
+        // 連動アプリを足すと、すぐに切り替えの判定に使う。外すと既定へ戻る。
+        backend.addProfileRule(browserId, "razermap");
+        QCOMPARE(backend.inUseProfileId(), browserId);
+        backend.removeProfileRule(browserId, "razermap");
+        QCOMPARE(backend.inUseProfileId(), QString("default"));
+
+        // 自動切替をオフにすると、フォーカスでは変わらず、選んだプロファイルを使う。
+        backend.setAutoSwitch(false);
+        client->write("activewindow>>firefox,Docs\n");
+        client->flush();
+        QTRY_COMPARE(backend.activeWindowClass(), QString("firefox"));
+        QCOMPARE(backend.inUseProfileId(), QString("default"));
+        backend.useProfile(browserId);
+        QCOMPARE(backend.inUseProfileId(), browserId);
+
+        // 使用中のプロファイルを消すと、既定のプロファイルへ戻る。
+        QVERIFY(backend.deleteProfile(browserId));
+        QCOMPARE(backend.inUseProfileId(), QString("default"));
+        QCOMPARE(backend.editProfileId(), QString("default"));
+        QVERIFY(!backend.deleteProfile("default"));
+    }
+
+    void themeFallsBack() {
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        QCOMPARE(theme.accent(), QColor("#FFD60A"));
+        QCOMPARE(theme.accentForeground(), QColor("black"));
+        QVERIFY(!theme.light());
+        QCOMPARE(theme.radius(), 0);
+    }
+
+    void themeReadsThePalette() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("theme"));
+        QVERIFY(write(dir.path() + "/theme/colors.toml", "mode = \"light\"\n"
+                                                         "theme_type = \"dark\"\n"
+                                                         "accent = \"#112233\"\n"
+                                                         "bg = #fafafa # paper\n"
+                                                         "foreground = '#202020'\n"
+                                                         "color1 = \"#aa0000\"\n"));
+
+        Theme theme(dir.path());
+        QCOMPARE(theme.accent(), QColor("#112233"));
+        QCOMPARE(theme.accentForeground(), QColor("white"));
+        QCOMPARE(theme.background(), QColor("#fafafa"));
+        QCOMPARE(theme.foreground(), QColor("#202020"));
+        QCOMPARE(theme.colors().value("red").value<QColor>(), QColor("#aa0000"));
+        QVERIFY(theme.light());
+    }
+
+    void themeAsksHyprlandAgainOnlyWhenItReloads() {
+        QTemporaryDir dir, hypr;
+        const QString command = fakeHyprctl(hypr.path());
+        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":4}"));
+        QLocalServer events;
+        QVERIFY(events.listen(hypr.filePath("events.sock")));
+
+        Theme theme(dir.path(), nullptr, command, events.fullServerName());
+        QTRY_VERIFY(events.hasPendingConnections());
+        QLocalSocket *hyprland = events.nextPendingConnection();
+        QTRY_COMPARE(lines(hypr.filePath("calls")), 2);
+        QTRY_COMPARE(theme.radius(), 4);
+
+        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":10}"));
+        QTest::qWait(300);
+        QCOMPARE(lines(hypr.filePath("calls")), 2);
+        hyprland->write("activewindow>>kitty,~\nconfigrel");
+        hyprland->flush();
+        QTest::qWait(100);
+        QCOMPARE(lines(hypr.filePath("calls")), 2);
+        hyprland->write("oaded>>\n");
+        QTRY_COMPARE(theme.radius(), 10);
+        QCOMPARE(lines(hypr.filePath("calls")), 3);
+    }
+
+    void translatorFallsBackToEnglish() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language", dir.path());
+        QCOMPARE(translator.language(), QString("en"));
+        QVERIFY(translator.translate("Main", "Save").isNull());
+    }
+
+    void translatorFollowsTheLanguageFile() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/language", "pt-BR\n"));
+        QVERIFY(write(dir.path() + "/pt.json", R"({"Save": "Guardar", "Open": "Abrir"})"));
+        QVERIFY(write(dir.path() + "/pt-BR.json", R"({"Save": "Salvar"})"));
+
+        Translator translator(dir.path() + "/language", dir.path());
+        QCOMPARE(translator.language(), QString("pt-BR"));
+        QCOMPARE(translator.translate("Main", "Save"), QString("Salvar"));
+        QCOMPARE(translator.translate("Main", "Open"), QString("Abrir"));
+        QVERIFY(translator.translate("Main", "Quit").isNull());
+    }
+
+    void englishCatalogListsEveryString() {
+        const QString sources = QFileInfo(QFINDTESTDATA("../src/Main.qml")).absolutePath();
+        QStringList problems;
+        const QMap<QString, bool> used = translatables(sources, &problems);
+        const QJsonObject english = readCatalog(sources + "/i18n/en.json");
+        for (auto it = used.begin(); it != used.end(); ++it) {
+            const QJsonValue value = english.value(it.key());
+            if (value.isUndefined())
+                problems << "missing from en.json: " + it.key();
+            else if (it.value() && (value.toObject().keys() != QStringList{"one", "other"}
+                                    || value.toObject().value("other").toString() != it.key()))
+                problems << "counted, so needs its one and other forms: " + it.key();
+            else if (!it.value() && value.toString() != it.key())
+                problems << "should be itself: " + it.key();
+        }
+        for (const QString &key : english.keys())
+            if (!used.contains(key))
+                problems << "in en.json but no source translates it: " + key;
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
+    }
+
+    void catalogsMatchTheEnglishOne() {
+        const QString folder = QFileInfo(QFINDTESTDATA("../src/i18n/en.json")).absolutePath();
+        const QJsonObject english = readCatalog(folder + "/en.json");
+        QStringList problems;
+        for (const QFileInfo &file : QDir(folder).entryInfoList({"*.json"}, QDir::Files)) {
+            const QString code = file.completeBaseName();
+            const QJsonObject catalog = readCatalog(file.filePath());
+            if (catalog.isEmpty())
+                problems << code + ": not a JSON object, or empty";
+            QSet<QString> categories{"other", Translator::pluralCategory(code, 1000000)};
+            for (long long n = 0; n <= 1000; ++n)
+                categories << Translator::pluralCategory(code, n);
+            for (auto it = catalog.begin(); it != catalog.end(); ++it) {
+                const QString where = code + ": " + it.key() + ": ";
+                const QJsonValue source = english.value(it.key());
+                if (source.isUndefined()) {
+                    problems << where + "not in en.json";
+                } else if (source.isString()) {
+                    if (!it.value().isString() || it.value().toString().isEmpty())
+                        problems << where + "needs a translation";
+                    else if (placeholders(it.value().toString()) != placeholders(it.key()))
+                        problems << where + "has other placeholders than the English";
+                } else {
+                    const QJsonObject forms = it.value().toObject();
+                    const QStringList wanted = placeholders(source.toObject().value("other").toString());
+                    for (const QString &category : categories)
+                        if (forms.value(category).toString().isEmpty())
+                            problems << where + "needs its " + category + " form";
+                    for (auto form = forms.begin(); form != forms.end(); ++form) {
+                        const QStringList has = placeholders(form.value().toString());
+                        QStringList needed = wanted;
+                        if (form.key() != "other")
+                            needed.removeIf([&](const QString &p) { return p.endsWith('n') && !has.contains(p); });
+                        if (has != needed)
+                            problems << where + form.key() + " has other placeholders than the English";
+                    }
+                }
+            }
+        }
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
+    }
+
+    void windowLoadsAndAnswersTheKeyboard() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend(dir.filePath("config.json"), false);
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        QQuickItem *root = window->contentItem();
+        auto *title = item(root, "profileTitle");
+        QVERIFY(title);
+        QCOMPARE(title->property("text").toString(), QString("Default"));
+        QCOMPARE(backend.selectedDeviceId(), QString("tartarus-v2-pro"));
+        QCOMPARE(backend.activeStickMode(), QString("4way"));
+        QCOMPARE(backend.controls().size(), 35);
+
+        // Mでスティックのモードを順に切り替える: 4方向 -> 8方向 -> アナログ -> 4方向。
+        QTest::keyClick(window, Qt::Key_M);
+        QCOMPARE(backend.activeStickMode(), QString("8way"));
+        QCOMPARE(backend.controls().size(), 39);
+        QTest::keyClick(window, Qt::Key_M);
+        QCOMPARE(backend.activeStickMode(), QString("analog"));
+        QCOMPARE(backend.selectedControlId(), QString("stick_analog"));
+        QVERIFY(item(root, "analog_right"));
+        click(window, item(root, "analog_right"));
+        QCOMPARE(backend.activeAnalogStick(), QString("right"));
+        QTest::keyClick(window, Qt::Key_M);
+        QCOMPARE(backend.activeStickMode(), QString("4way"));
+
+        // 図の右上の切り替えでもモードを選べる。
+        QVERIFY(item(root, "stickMode_8way"));
+        click(window, item(root, "stickMode_8way"));
+        QCOMPARE(backend.activeStickMode(), QString("8way"));
+        // スティックの向きも図の右上で選ぶ。
+        QVERIFY(!backend.activeStickRotated());
+        click(window, item(root, "stickDirection_rotated"));
+        QVERIFY(backend.activeStickRotated());
+        click(window, item(root, "stickDirection_unrotated"));
+        QVERIFY(!backend.activeStickRotated());
+
+        // Nで新しいプロファイルの名前を入力する。入力中は1文字のショートカットが効かない。
+        QTest::keyClick(window, Qt::Key_N);
+        auto *newName = item(item(root, "newProfileBox"), "input");
+        QVERIFY(newName);
+        QTRY_VERIFY(newName->hasActiveFocus());
+        type(window, "Game 2");
+        QCOMPARE(backend.activeStickMode(), QString("8way"));
+        QCOMPARE(backend.selectedDeviceId(), QString("tartarus-v2-pro"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(backend.editProfileId(), QString("game-2"));
+        QCOMPARE(backend.inUseProfileId(), QString("default"));
+        QCOMPARE(title->property("text").toString(), QString("Game 2"));
+        QVERIFY(!newName->hasActiveFocus());
+
+        // 連動アプリを入力して足し、チップを押して外す。
+        auto *ruleBox = item(root, "ruleBox");
+        QVERIFY(ruleBox && ruleBox->isVisible());
+        click(window, ruleBox);
+        QTRY_VERIFY(item(ruleBox, "input")->hasActiveFocus());
+        type(window, "steam_app_*");
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(backend.editProfileRules(), QStringList({"steam_app_*"}));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(item(root, "rule_steam_app_*"));
+        click(window, item(root, "rule_steam_app_*"));
+        QVERIFY(backend.editProfileRules().isEmpty());
+
+        // 一覧を押すと編集対象だけが変わる。
+        click(window, item(root, "profile_default"));
+        QCOMPARE(backend.editProfileId(), QString("default"));
+        QVERIFY(!ruleBox->isVisible());
+        QVERIFY(!item(root, "deleteProfileButton")->isVisible());
+        click(window, item(root, "profile_game-2"));
+        QCOMPARE(backend.editProfileId(), QString("game-2"));
+
+        // 自動切替がオフのときだけ「このプロファイルを使う」が出る。
+        auto *useButton = item(root, "useProfileButton");
+        QVERIFY(useButton && !useButton->isVisible());
+        click(window, item(root, "autoSwitchToggle"));
+        QVERIFY(!backend.autoSwitch());
+        QVERIFY(useButton->isVisible());
+        click(window, useButton);
+        QCOMPARE(backend.inUseProfileId(), QString("game-2"));
+        QVERIFY(!useButton->isVisible());
+
+        // 名前の欄で名前を変える。
+        auto *nameBox = item(root, "profileNameBox");
+        QCOMPARE(nameBox->property("text").toString(), QString("Game 2"));
+        click(window, nameBox);
+        QTRY_VERIFY(item(nameBox, "input")->hasActiveFocus());
+        type(window, "!");
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(backend.editProfileName(), QString("Game 2!"));
+        QVERIFY(!item(nameBox, "input")->hasActiveFocus());
+
+        // 割り当てを変えると右列と中央の件数に出る。
+        QVERIFY(item(root, "ctrl_k02"));
+        click(window, item(root, "ctrl_k02"));
+        QCOMPARE(backend.selectedControlId(), QString("k02"));
+        backend.setBindingKeyCombo({"Ctrl", "Shift"}, "KEY_F13");
+        auto *bindingValue = item(root, "currentBindingValue");
+        QVERIFY(bindingValue);
+        QCOMPARE(bindingValue->property("text").toString(), QString("Ctrl+Shift+F13"));
+        QCOMPARE(backend.remappedCount(), 1);
+        QCOMPARE(item(root, "profileSubtitle")->property("text").toString(), QString("In use · 1 binding changed"));
+
+        // Rでキーを記録する。記録中はショートカットにせず、押したキーを割り当てる。
+        auto *editor = item(root, "bindingEditor");
+        QTest::keyClick(window, Qt::Key_R);
+        QTRY_VERIFY(editor->property("capturing").toBool());
+        QTest::keyClick(window, Qt::Key_M);
+        QTRY_VERIFY(!editor->property("capturing").toBool());
+        QCOMPARE(bindingValue->property("text").toString(), QString("M"));
+        // モードはプロファイルごとなので、新しいプロファイルは4方向のまま。
+        QCOMPARE(backend.activeStickMode(), QString("4way"));
+
+        // 右列の切り替えで無効にし、標準へ戻す。
+        click(window, item(root, "mode_disabled"));
+        QCOMPARE(backend.selectedControl().value("kind").toString(), QString("disabled"));
+        click(window, item(root, "mode_default"));
+        QCOMPARE(backend.remappedCount(), 0);
+
+        // 削除は確認してから。Escapeで閉じたら消さない。
+        auto *confirm = window->findChild<QObject *>("confirm");
+        click(window, item(root, "deleteProfileButton"));
+        QTRY_VERIFY(confirm->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!confirm->property("visible").toBool());
+        QCOMPARE(backend.profiles().size(), 2);
+        click(window, item(root, "deleteProfileButton"));
+        QTRY_VERIFY(confirm->property("opened").toBool());
+        auto *accept = confirm->findChild<QQuickItem *>("confirmAccept");
+        QVERIFY(accept);
+        click(window, accept);
+        QTRY_VERIFY(!confirm->property("visible").toBool());
+        QCOMPARE(backend.profiles().size(), 1);
+        QCOMPARE(title->property("text").toString(), QString("Default"));
+
+        // 2と3、タブで機器を切り替える。
+        QTest::keyClick(window, Qt::Key_2);
+        QCOMPARE(backend.selectedDeviceId(), QString("viper-v3-pro"));
+        QTest::keyClick(window, Qt::Key_3);
+        QCOMPARE(backend.selectedDeviceId(), QString("naga-v3-pro"));
+        QCOMPARE(backend.selectedSidePlate(), QString("12"));
+        QTRY_VERIFY(item(root, "plate_6"));
+        // 機器がないので、付いているプレートは分からない。
+        QVERIFY(backend.attachedSidePlate().isEmpty());
+        QVERIFY(!item(root, "attachedPlate")->isVisible());
+        click(window, item(root, "plate_6"));
+        QCOMPARE(backend.selectedSidePlate(), QString("6"));
+        QCOMPARE(backend.controls().size(), 19);
+        click(window, item(root, "device_tartarus-v2-pro"));
+        QCOMPARE(backend.selectedDeviceId(), QString("tartarus-v2-pro"));
+
+        // 機器がないので開始できず、理由を中央の知らせに出す。
+        auto *banner = item(root, "problemBanner");
+        QVERIFY(banner);
+        auto *engineButton = item(root, "engineButton");
+        QVERIFY(engineButton);
+        QCOMPARE(engineButton->property("text").toString(), QString("Start"));
+
+        // ?でショートカットの一覧を開き、Escapeで閉じる。
+        auto *help = window->findChild<QObject *>("help");
+        QTest::keyClick(window, '?');
+        QTRY_VERIFY(help->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!help->property("visible").toBool());
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+};
+
+QTEST_MAIN(RazermapTests)
+#include "razermap_tests.moc"

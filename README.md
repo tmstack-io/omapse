@@ -1,0 +1,77 @@
+# Razermap
+
+A Synapse-style key remapper for Razer devices built for Omarchy and Hyprland using C++ and Qt Quick.
+
+## Supported Devices
+
+- **Razer Tartarus V2 Pro** (`1532:02eb`) — 27 keys, the three buttons beside the thumbstick, the thumbstick click, and the analog thumbstick as 4-Way / 8-Way keys or as a gamepad stick
+- **Razer Viper V3 Pro** (`1532:00c1` / `00c0` / `00b8`) — primary buttons, scroll wheel, thumb side buttons, and the bottom button
+- **Razer Naga V3 Pro** (`1532:00e8` / `00e7`, plus Naga V2 Pro) — every top and edge button, the tilt wheel, the bottom button, and the magnetic side plate switcher (2 / 6 / 12 buttons)
+
+## Features
+
+- Visual click-to-bind device layouts following your live Omarchy theme (light/dark, palette, and Hyprland corner radius) and display language (`en`, `ja`, `da`)
+- Key & shortcut remapping with live shortcut capture, modifier toggles, mouse buttons, media keys, and per-button disable
+- Per-device profiles with event-driven **Hyprland active-window auto-switching** (via Hyprland's IPC event socket). Each profile lists the apps that switch to it; the app you last used is offered with one click
+- Editing a profile never changes the one in use: the list picks what you edit, and the focused app (or "Use this profile" with auto-switching off) picks what the remapper uses
+- Linux `evdev` + `uinput` remapper engine with stuck-key protection on mid-hold profile switches
+- Independent of what is stored on the device: see [How Remapping Works](#how-remapping-works)
+- Headless CLI and daemon subcommands (`razermap daemon`, `razermap devices --json`, `razermap status --json`)
+- `razermap onboard --json` reads the button assignments stored on a Naga V3 Pro through the Mouse Dock Pro, without changing them
+
+## Keyboard Shortcuts
+
+| Key | Action |
+|---|---|
+| `1` / `2` / `3` | Switch between Tartarus V2 Pro, Viper V3 Pro, and Naga V3 Pro |
+| `M` | Cycle Tartarus thumbstick mode (`4-Way` → `8-Way` → `Analog`) |
+| `N` | Create a new profile |
+| `R` | Record a key or a shortcut for the selected button |
+| `Space` | Start or stop the remapper |
+| `?` | Show or hide the shortcuts overlay |
+| `Q` | Quit |
+
+## Permissions for Live Remapping
+
+Razermap reads `/dev/input/event*`, talks to the devices over `/dev/hidraw*`, and writes `/dev/uinput` as your own user. It needs no other driver or daemon: the kernel's standard HID drivers handle the devices. Install the udev rule, which lets the logged-in user use the supported Razer devices (and nothing else) and create the virtual output device:
+
+```bash
+sudo install -m 0644 share/70-razermap.rules /etc/udev/rules.d/70-razermap.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger
+```
+
+`razermap status` lists anything that is still missing.
+
+## How Remapping Works
+
+While the remapper runs, Razermap puts each device into its driver mode. In that mode the device ignores the button assignments in its onboard memory and always sends the same input for the same button, so what a button does depends only on the Razermap profile in use, not on what Synapse or another computer stored on the device.
+
+- Buttons the device has no standard key for (the Naga's extra top and edge buttons and its wheel tilt, the Tartarus's thumb buttons and stick click, the Viper's bottom button) arrive as vendor reports over hidraw. They do nothing until a profile gives them a key.
+- The Tartarus thumbstick arrives as a gamepad stick. In the 4-Way and 8-Way modes Razermap takes it over and sends a key for each direction; in the Analog mode it leaves the stick to the device's own gamepad. The stick's orientation and whether it is the left or the right stick are the only settings Razermap writes to a device: they go to the device's active settings when the remapper starts and when the profile changes.
+- The Naga reports which side plate is attached, and tells Razermap when it is swapped. The window marks the attached plate, and the remapper uses that plate's bindings. The plate picker only chooses which plate's layout you are editing, so the 2-, 6-, and 12-button plates can each be set up whichever one is on the mouse.
+- When the remapper stops, the device returns to its normal mode and the stick settings to what they were. Nothing else in the onboard memory is touched. If Razermap is killed before it can do that, the device stays in driver mode until it is powered off and on, or until Razermap runs again.
+- Functions the device performed by itself through its onboard assignments, such as switching DPI stages, are not carried out in driver mode.
+
+## Connection States
+
+| Shown as | Meaning |
+|---|---|
+| Connected by cable | The device is plugged in by cable. |
+| Receiver detected | The device's own wireless receiver is plugged in. The receiver does not report whether the mouse itself is switched on. |
+| Connected through the dock | The mouse is paired with a Razer Mouse Dock Pro (`1532:00a4`) and answering it. |
+| On the dock, not responding | The mouse is paired with the dock but asleep, switched off, or out of range. |
+| Not connected | Neither the device, its receiver, nor a dock carrying it is plugged in. |
+
+The state is shown by the shape of the mark beside each device (filled, half, or hollow) as well as in words, so it reads on themes whose colors are all alike.
+
+A Mouse Dock Pro shows up under its own USB id whatever mouse it carries, so Razermap asks the dock which mouse is paired with it and remaps the dock's input as that mouse.
+
+## Build & Test
+
+```bash
+./bin/build
+./bin/test -V
+cmake --install build --prefix ~/.local
+```
+
+Config is saved atomically to `~/.config/razermap/config.json`.

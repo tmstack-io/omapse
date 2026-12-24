@@ -1,0 +1,10 @@
+# Razermapが扱うRazer機器の入力を、ログイン中のユーザーが読めるようにする。
+# 製品番号はsrc/devices.cppの対応機器と、Mouse Dock Pro（00a4）に合わせる。
+# uaccessは73-seat-late.rulesが処理するので、それより前の番号で読ませる。
+ACTION!="remove", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="02eb|00c1|00c0|00b8|00e8|00e7|00a8|00a7|00a4", TAG+="uaccess"
+
+# 機器への問い合わせとデバイスモードの切り替え、入力ノードに出ないボタンの読み取りのため、hidrawも許可する。
+ACTION!="remove", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="02eb|00c1|00c0|00b8|00e8|00e7|00a8|00a7|00a4", TAG+="uaccess"
+
+# リマップ後の入力を出す仮想デバイスを作るため、uinputを許可する。
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"

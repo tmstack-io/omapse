@@ -1,0 +1,66 @@
+#pragma once
+
+#include "config.h"
+#include "devices.h"
+
+#include <QHash>
+#include <QList>
+
+#include <cstdint>
+
+namespace razermap {
+
+struct OutputEvent {
+    uint16_t type = 0;
+    uint16_t code = 0;
+    int32_t value = 0;
+
+    bool operator==(const OutputEvent &other) const {
+        return type == other.type && code == other.code && value == other.value;
+    }
+};
+
+// 1台のRazer機器の入力を、uinputへ出すイベントに変換する状態機械。
+// 入出力は持たない。押されている入力と、そのとき出したキーを覚えておくので、
+// 押している途中でプロファイルが切り替わっても、離したときには押したときと同じ
+// キーを離す。スティックの軸は、4方向と8方向のモードで向きごとのキーに変える。
+class RemapEngine {
+public:
+    explicit RemapEngine(const DeviceSpec *spec = nullptr);
+
+    void setDevice(const DeviceSpec *spec);
+    QList<OutputEvent> setProfile(const Profile &profile, const QString &sidePlate = {});
+
+    /// キーやボタンの押下（value 1）、解放（0）、リピート（2）を変換する。
+    /// codeはevdevのコードか、devices.hの合成の入力コード。
+    QList<OutputEvent> processKey(uint32_t code, int32_t value, QString *matchedControlId = nullptr);
+    QList<OutputEvent> processRel(uint16_t relCode, int32_t value, QString *matchedControlId = nullptr);
+    /// スティックの軸の値（-32768〜32767）を受け取り、向きが変わったらキーを出す。
+    /// プロファイルの出力先と違う側の軸と、アナログモードのときの軸は無視する。
+    QList<OutputEvent> processStickAxis(uint16_t absCode, int32_t value, QString *matchedControlId = nullptr);
+    QList<OutputEvent> releaseAll();
+
+private:
+    struct HeldTranslation {
+        bool swallowed = false;
+        QList<uint16_t> codes;
+    };
+
+    QList<uint16_t> resolveControlCodes(const QString &controlId) const;
+    QList<uint16_t> stickCodesFor(const QString &sector) const;
+    QString stickSector() const;
+    QList<OutputEvent> resetStickState();
+
+    const DeviceSpec *m_spec = nullptr;
+    Profile m_profile;
+    QString m_sidePlate;
+    QHash<uint32_t, HeldTranslation> m_held;
+
+    // スティックの状態。
+    int32_t m_stickX = 0;
+    int32_t m_stickY = 0;
+    QString m_stickSector;
+    QList<uint16_t> m_stickHeldCodes;
+};
+
+} // namespace razermap

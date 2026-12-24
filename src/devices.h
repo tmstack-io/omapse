@@ -1,0 +1,92 @@
+#pragma once
+
+#include <QList>
+#include <QString>
+#include <QStringList>
+#include <QVariantList>
+#include <QVariantMap>
+
+#include <cstdint>
+
+namespace razermap {
+
+// evdevのキーやボタンとして届かない入力に振る、合成の入力コード。
+// 物理的なキーやボタンと同じ割り当ての仕組みで扱えるようにする。
+constexpr uint32_t kCodeScrollUp = 0x10001;
+constexpr uint32_t kCodeScrollDown = 0x10002;
+constexpr uint32_t kCodeTiltLeft = 0x10003;
+constexpr uint32_t kCodeTiltRight = 0x10004;
+constexpr uint32_t kCodeStickUp = 0x10005;
+constexpr uint32_t kCodeStickDown = 0x10006;
+constexpr uint32_t kCodeStickLeft = 0x10007;
+constexpr uint32_t kCodeStickRight = 0x10008;
+constexpr uint32_t kCodeStickUpLeft = 0x10011;
+constexpr uint32_t kCodeStickUpRight = 0x10012;
+constexpr uint32_t kCodeStickDownLeft = 0x10013;
+constexpr uint32_t kCodeStickDownRight = 0x10014;
+constexpr uint32_t kCodeStickAnalog = 0x10015;
+// ドライバーモードの機器が通知（レポート番号04）で送るボタン。下位8ビットが機器の送る番号。
+constexpr uint32_t kCodeVendorButton = 0x20000;
+
+constexpr uint16_t kRazerVendorId = 0x1532;
+// Mouse Dock Proは、つながっているマウスの入力を自分の製品番号で出す。
+constexpr uint16_t kMouseDockProProductId = 0x00a4;
+
+struct ControlSpec {
+    QString id;
+    QString label;
+    QString defaultLabel;
+    QString group; // "grid"・"thumb"・"wheel"・"top"・"side"・"analog"
+    uint32_t evdevCode = 0;
+    QString plate;     // 空なら常に表示。Nagaのプレートなら"2"・"6"・"12"
+    QString stickMode; // 空なら常に表示。または表示するモードのカンマ区切り。例: "4way,8way"
+    // 機器図の中での位置と大きさ（0から1に正規化）。
+    double x = 0.0;
+    double y = 0.0;
+    double w = 0.1;
+    double h = 0.1;
+    // 割り当てがないときに出すevdevのキー。0なら、evdevのキーやボタンはそのまま通し、合成の入力は何も出さない。
+    uint32_t defaultOutput = 0;
+};
+
+struct DeviceSpec {
+    QString id;
+    QString name;
+    QString kind; // "keypad"か"mouse"
+    uint16_t vendorId = 0x1532;
+    QList<uint16_t> productIds;
+    // productIdsのうち無線レシーバーの番号。レシーバーがあっても、本体の電源が入っているとは限らない。
+    QList<uint16_t> receiverProductIds;
+    QStringList nameMatches;
+    QStringList sidePlates; // Naga以外は空（"2"・"6"・"12"）
+    QStringList stickModes; // Tartarus以外は空（"4way"・"8way"・"analog"）
+    // 機器と直接やり取りするhidrawの、USBインターフェースの番号。-1ならその経路を使わない。
+    // マウスがレシーバーやDock経由のときは、レシーバーやDockのインターフェースを指す。
+    int configInterface = -1;   ///< デバイスモードなどの設定命令を送る先
+    int reportInterface = -1;   ///< 通知（レポート番号04のボタン、05の接続状態）が届く先
+    int rawMouseInterface = -1; ///< チルトの状態が載る、マウス用の生のレポートが届く先
+    QList<ControlSpec> controls;
+};
+
+struct KeyToken {
+    QString token;    // evdevのキーの名前。例: "KEY_C"、"BTN_MIDDLE"
+    QString label;    // 画面に出す名前。例: "C"、"Mouse Middle"
+    uint32_t evdevCode = 0;
+    int qtKey = 0;
+};
+
+const QList<DeviceSpec> &supportedDevices();
+const DeviceSpec *findDeviceSpec(const QString &deviceId);
+const DeviceSpec *matchHardwareDevice(uint16_t vendorId, uint16_t productId, const QString &name);
+QList<ControlSpec> controlsForVariant(const DeviceSpec &spec, const QString &sidePlate, const QString &stickMode = {});
+const ControlSpec *findControl(const DeviceSpec &spec, const QString &controlId);
+const ControlSpec *findControlByEvdevCode(const DeviceSpec &spec, const QString &sidePlate, uint32_t code,
+                                          const QString &stickMode = {});
+
+const QList<KeyToken> &knownKeyTokens();
+const KeyToken *findKeyByToken(const QString &token);
+const KeyToken *findKeyByQtKey(int qtKey);
+uint32_t modifierTokenToEvdev(const QString &modifier);
+QString formatKeyCombo(const QStringList &modifiers, const QString &keyToken);
+
+} // namespace razermap
