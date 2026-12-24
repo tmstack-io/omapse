@@ -31,8 +31,7 @@ target_link_libraries(omapse_tests PRIVATE omapse_core Qt6::Test)
 add_test(NAME omapse_tests COMMAND omapse_tests)
 set_tests_properties(omapse_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
-# `cmake --install build --prefix ~/.local`で、パッケージにする前でも
-# ランチャーにアプリが出る。パッケージは同じファイルを/usrの下に入れる。
+# `cmake --install build --prefix ~/.local`で入れると、ランチャーにアプリが出る。
 include(GNUInstallDirs)
 install(TARGETS omapse RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES share/omapse.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
