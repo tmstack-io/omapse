@@ -5,7 +5,7 @@
 
 #include <cstdint>
 
-namespace razermap {
+namespace omapse {
 
 /// Razerの設定用レポートの長さ。hidrawでは、先頭にレポート番号を1バイト足して送る。
 constexpr int kRazerReportSize = 90;
@@ -53,4 +53,4 @@ private:
     QString m_openError;
 };
 
-} // namespace razermap
+} // namespace omapse

@@ -8,7 +8,7 @@
 
 #include <algorithm>
 
-using namespace razermap;
+using namespace omapse;
 
 namespace {
 
@@ -51,8 +51,8 @@ Backend::Backend(const QString &configPath, bool enableHardware, QObject *parent
 
     connect(&m_hyprland, &HyprlandWatcher::activeWindowChanged, this,
             [this](const QString &cls, const QString &) {
-                // 連動アプリの候補にするので、Razermap自身は覚えない。
-                if (!cls.isEmpty() && cls != QLatin1String("razermap"))
+                // 連動アプリの候補にするので、Omapse自身は覚えない。
+                if (!cls.isEmpty() && cls != QLatin1String("omapse"))
                     m_lastAppClass = cls;
                 applyWindowSwitch(cls);
                 emit windowChanged();

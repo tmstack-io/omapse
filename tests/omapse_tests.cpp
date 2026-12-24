@@ -179,14 +179,14 @@ QMap<QString, bool> translatables(const QString &folder, QStringList *problems) 
 
 } // namespace
 
-class RazermapTests : public QObject {
+class OmapseTests : public QObject {
     Q_OBJECT
 
 private slots:
     void initTestCase() { QQuickStyle::setStyle("Material"); }
 
     void deviceCatalogMatchesTheSupportedModels() {
-        using namespace razermap;
+        using namespace omapse;
         QCOMPARE(supportedDevices().size(), 4);
 
         const auto *tartarus = matchHardwareDevice(0x1532, 0x02eb, "Razer Tartarus V2 Pro");
@@ -238,7 +238,7 @@ private slots:
     }
 
     void keyboardLayoutMatchesTheHardware() {
-        using namespace razermap;
+        using namespace omapse;
         const auto *keyboard = matchHardwareDevice(0x1532, 0x02a5, "Razer BlackWidow V4 75%");
         QVERIFY(keyboard != nullptr);
         QCOMPARE(keyboard->id, QString("blackwidow-v4-75"));
@@ -286,7 +286,7 @@ private slots:
     }
 
     void keyboardKeepsItsNormalModeActions() {
-        using namespace razermap;
+        using namespace omapse;
         const auto *keyboard = findDeviceSpec("blackwidow-v4-75");
         RemapEngine engine(keyboard);
         engine.setProfile({});
@@ -375,8 +375,8 @@ private slots:
     }
 
     void udevRuleCoversEverySupportedProduct() {
-        using namespace razermap;
-        QFile file(QFINDTESTDATA("../share/70-razermap.rules"));
+        using namespace omapse;
+        QFile file(QFINDTESTDATA("../share/70-omapse.rules"));
         QVERIFY(file.open(QIODevice::ReadOnly));
         const QString rules = QString::fromUtf8(file.readAll());
         const auto match = QRegularExpression("SUBSYSTEM==\"input\".*ATTRS\\{idProduct\\}==\"([0-9a-f|]+)\"").match(rules);
@@ -398,9 +398,9 @@ private slots:
     }
 
     void configSavesAtomicallyAndReloads() {
-        using namespace razermap;
+        using namespace omapse;
         QTemporaryDir dir;
-        const QString path = dir.filePath("razermap/config.json");
+        const QString path = dir.filePath("omapse/config.json");
 
         AppConfig cfg = AppConfig::makeDefault();
         auto &tartarus = cfg.devices["tartarus-v2-pro"];
@@ -450,7 +450,7 @@ private slots:
     }
 
     void remapEngineTranslatesAndPreventsStuckKeys() {
-        using namespace razermap;
+        using namespace omapse;
         const auto *tartarus = findDeviceSpec("tartarus-v2-pro");
         QVERIFY(tartarus != nullptr);
 
@@ -550,7 +550,7 @@ private slots:
     }
 
     void stickAxesBecomeDirectionKeys() {
-        using namespace razermap;
+        using namespace omapse;
         const auto *tartarus = findDeviceSpec("tartarus-v2-pro");
         QVERIFY(tartarus != nullptr);
         const int fixed = 27 + 4; // 27キーと、横の3ボタン、スティックの押し込み
@@ -629,7 +629,7 @@ private slots:
     }
 
     void deviceCommandsMatchTheHardware() {
-        using namespace razermap;
+        using namespace omapse;
         // 実機に送って成功した命令と同じ並び。
         QCOMPARE(buildRazerReport(deviceModeCommand(true)).left(10), QByteArray::fromHex("001f000000020004" "0300"));
         QCOMPARE(buildRazerReport(deviceModeCommand(false)).left(10), QByteArray::fromHex("001f000000020004" "0000"));
@@ -670,7 +670,7 @@ private slots:
     }
 
     void dpiButtonsAskForAStageChange() {
-        using namespace razermap;
+        using namespace omapse;
         QString ctrlId;
         uint32_t action = 0;
 
@@ -742,7 +742,7 @@ private slots:
         QVERIFY(hasOption("DPI_NEXT"));
         QVERIFY(backend.dpiStages().isEmpty());
         // ステージがない間は、切り替えの入力が来ても何もしない。
-        backend.handleDpiAction("viper-v3-pro", razermap::kCodeDpiNext);
+        backend.handleDpiAction("viper-v3-pro", omapse::kCodeDpiNext);
         QVERIFY(backend.dpiStages().isEmpty());
 
         // 機器が持っていたステージを取り込む。有効なステージは同じDPIを指す。
@@ -768,13 +768,13 @@ private slots:
         QCOMPARE(backend.dpiStage(), 1);
 
         // 次のステージは一周し、上げ下げは端で止まる。
-        backend.handleDpiAction("viper-v3-pro", razermap::kCodeDpiNext);
+        backend.handleDpiAction("viper-v3-pro", omapse::kCodeDpiNext);
         QCOMPARE(backend.dpiStage(), 2);
-        backend.handleDpiAction("viper-v3-pro", razermap::kCodeDpiUp);
+        backend.handleDpiAction("viper-v3-pro", omapse::kCodeDpiUp);
         QCOMPARE(backend.dpiStage(), 2);
-        backend.handleDpiAction("viper-v3-pro", razermap::kCodeDpiNext);
+        backend.handleDpiAction("viper-v3-pro", omapse::kCodeDpiNext);
         QCOMPARE(backend.dpiStage(), 0);
-        backend.handleDpiAction("viper-v3-pro", razermap::kCodeDpiDown);
+        backend.handleDpiAction("viper-v3-pro", omapse::kCodeDpiDown);
         QCOMPARE(backend.dpiStage(), 0);
         backend.selectDpiStage(1);
         QCOMPARE(backend.dpiStage(), 1);
@@ -791,13 +791,13 @@ private slots:
         backend.selectControl("side_front");
         backend.setBindingKeyCombo({"Ctrl"}, "DPI_UP");
         QCOMPARE(backend.selectedControl().value("bindingText").toString(), QString("DPI +"));
-        const razermap::AppConfig saved = razermap::AppConfig::load(dir.filePath("config.json"));
+        const omapse::AppConfig saved = omapse::AppConfig::load(dir.filePath("config.json"));
         QCOMPARE(saved.devices["viper-v3-pro"].defaultProfile()->dpiStages, (QList<int>{800}));
         QVERIFY(saved.devices["viper-v3-pro"].defaultProfile()->bindings["side_front"].modifiers.isEmpty());
     }
 
     void sysfsScannerFiltersJoystickNodes() {
-        using namespace razermap;
+        using namespace omapse;
         QTemporaryDir dir;
         auto makeNode = [&](const QString &ev, const QByteArray &vid, const QByteArray &pid, const QByteArray &name,
                             const QByteArray &evCap, const QByteArray &relCap) {
@@ -878,7 +878,7 @@ private slots:
     }
 
     void dockSlotQueryMatchesTheHardware() {
-        using namespace razermap;
+        using namespace omapse;
         const QByteArray query = buildDockSlotQuery();
         QCOMPARE(query.size(), 90);
         QCOMPARE(query.left(8), QByteArray::fromHex("003f0000001f00bf"));
@@ -903,7 +903,7 @@ private slots:
     }
 
     void onboardCommandsMatchTheHardware() {
-        using namespace razermap;
+        using namespace omapse;
         // Synapseと実機（Dock経由のNaga V3 Pro）のやり取りを記録したもの。
         const QByteArray request = QByteArray::fromHex("00000000000a028c033400").leftJustified(88, '\0') + QByteArray::fromHex("b300");
         const QByteArray response = QByteArray::fromHex("02000000000a028c0334000202003000").leftJustified(88, '\0') + QByteArray::fromHex("8300");
@@ -990,16 +990,16 @@ private slots:
         client->flush();
         QTRY_COMPARE(backend.inUseProfileId(), QString("default"));
 
-        // Razermap自身にフォーカスが移っても、直前のアプリを覚えている。
-        client->write("activewindow>>razermap,Razermap\n");
+        // Omapse自身にフォーカスが移っても、直前のアプリを覚えている。
+        client->write("activewindow>>omapse,Omapse\n");
         client->flush();
-        QTRY_COMPARE(backend.activeWindowClass(), QString("razermap"));
+        QTRY_COMPARE(backend.activeWindowClass(), QString("omapse"));
         QCOMPARE(backend.lastAppClass(), QString("foot"));
 
         // 連動アプリを足すと、すぐに切り替えの判定に使う。外すと既定へ戻る。
-        backend.addProfileRule(browserId, "razermap");
+        backend.addProfileRule(browserId, "omapse");
         QCOMPARE(backend.inUseProfileId(), browserId);
-        backend.removeProfileRule(browserId, "razermap");
+        backend.removeProfileRule(browserId, "omapse");
         QCOMPARE(backend.inUseProfileId(), QString("default"));
 
         // 自動切替をオフにすると、フォーカスでは変わらず、選んだプロファイルを使う。
@@ -1387,5 +1387,5 @@ private slots:
     }
 };
 
-QTEST_MAIN(RazermapTests)
-#include "razermap_tests.moc"
+QTEST_MAIN(OmapseTests)
+#include "omapse_tests.moc"

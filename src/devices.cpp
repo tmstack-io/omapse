@@ -3,7 +3,7 @@
 #include <Qt>
 #include <linux/input-event-codes.h>
 
-namespace razermap {
+namespace omapse {
 
 namespace {
 
@@ -578,4 +578,4 @@ QString formatKeyCombo(const QStringList &modifiers, const QString &keyToken) {
     return parts.join("+");
 }
 
-} // namespace razermap
+} // namespace omapse

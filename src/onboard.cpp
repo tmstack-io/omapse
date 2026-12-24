@@ -2,7 +2,7 @@
 
 #include <QJsonArray>
 
-namespace razermap {
+namespace omapse {
 
 namespace {
 
@@ -139,4 +139,4 @@ QJsonObject OnboardSnapshot::toJson() const {
     return {{"profiles", profileIds}, {"assignments", rows}};
 }
 
-} // namespace razermap
+} // namespace omapse

@@ -1,4 +1,4 @@
-// razermap — Omarchy/Hyprlandで動く、Razer機器向けのキーリマッパー。
+// omapse — Omarchy/Hyprlandで動く、Razer機器向けのキーリマッパー。
 
 #include <QCoreApplication>
 #include <QGuiApplication>
@@ -37,15 +37,15 @@ bool needsNoDisplay(int argc, char *argv[]) {
 }
 
 void printHelp() {
-    std::cout << "Razermap — Razer key remapper for Omarchy and Hyprland\n\n"
+    std::cout << "Omapse — key remapper for Razer devices on Omarchy\n\n"
               << "Usage:\n"
-              << "  razermap [open]             Launch the GUI window\n"
-              << "  razermap daemon             Run the evdev/uinput remapper headlessly\n"
-              << "  razermap devices [--json]   List supported and connected Razer devices\n"
-              << "  razermap status [--json]    Show current config, profiles, and permissions\n"
-              << "  razermap onboard [--json]   Read the button assignments stored on a docked Naga V3 Pro\n"
-              << "  razermap --version          Show version\n"
-              << "  razermap --help             Show this help\n";
+              << "  omapse [open]             Launch the GUI window\n"
+              << "  omapse daemon             Run the evdev/uinput remapper headlessly\n"
+              << "  omapse devices [--json]   List supported and connected Razer devices\n"
+              << "  omapse status [--json]    Show current config, profiles, and permissions\n"
+              << "  omapse onboard [--json]   Read the button assignments stored on a docked Naga V3 Pro\n"
+              << "  omapse --version          Show version\n"
+              << "  omapse --help             Show this help\n";
 }
 
 void handleSignal(int) {
@@ -58,19 +58,19 @@ constexpr uint16_t kNagaV3ProWireless = 0x00e8;
 
 /// DockにつながったNaga V3 Proの本体メモリを読んで表示する。本体は書き換えない。
 int runOnboard(bool json) {
-    using namespace razermap;
+    using namespace omapse;
     const QString hidraw = EvdevRunner::scanSysfs().dock.hidrawPath;
     if (hidraw.isEmpty()) {
-        std::cerr << "razermap onboard: no Mouse Dock Pro found\n";
+        std::cerr << "omapse onboard: no Mouse Dock Pro found\n";
         return 1;
     }
     const DockQueryResult dock = queryDockSlots(hidraw);
     if (!dock.error.isEmpty()) {
-        std::cerr << "razermap onboard: " << dock.error.toStdString() << "\n";
+        std::cerr << "omapse onboard: " << dock.error.toStdString() << "\n";
         return 1;
     }
     if (!dock.paired.contains(DockSlot{kNagaV3ProWireless, true})) {
-        std::cerr << "razermap onboard: no Naga V3 Pro is answering through the dock\n";
+        std::cerr << "omapse onboard: no Naga V3 Pro is answering through the dock\n";
         return 1;
     }
 
@@ -78,7 +78,7 @@ int runOnboard(bool json) {
     RazerHid hid(hidraw);
     const OnboardSnapshot snapshot = readOnboardAssignments(hid, kMouseTransactionId, buttons);
     if (!snapshot.error.isEmpty()) {
-        std::cerr << "razermap onboard: " << snapshot.error.toStdString() << "\n";
+        std::cerr << "omapse onboard: " << snapshot.error.toStdString() << "\n";
         return 1;
     }
     if (json) {
@@ -98,7 +98,7 @@ int runOnboard(bool json) {
 
 int runCli(int argc, char *argv[]) {
     QCoreApplication app(argc, argv);
-    app.setApplicationName("razermap");
+    app.setApplicationName("omapse");
     app.setApplicationVersion("0.1.0");
 
     const QStringList args = app.arguments().mid(1);
@@ -110,7 +110,7 @@ int runCli(int argc, char *argv[]) {
         return 0;
     }
     if (cmd == "--version" || cmd == "-v") {
-        std::cout << "razermap " << app.applicationVersion().toStdString() << "\n";
+        std::cout << "omapse " << app.applicationVersion().toStdString() << "\n";
         return 0;
     }
 
@@ -154,7 +154,7 @@ int runCli(int argc, char *argv[]) {
         Backend backend({}, true);
         if (!backend.startRemapper()) {
             for (const QString &problem : backend.problems())
-                std::cerr << "razermap daemon: " << problem.toStdString() << "\n";
+                std::cerr << "omapse daemon: " << problem.toStdString() << "\n";
             return 1;
         }
         return app.exec();
@@ -173,11 +173,11 @@ int main(int argc, char *argv[]) {
         return runCli(argc, argv);
 
     QGuiApplication app(argc, argv);
-    app.setApplicationName("razermap");
+    app.setApplicationName("omapse");
     app.setApplicationVersion("0.1.0");
 
-    app.setDesktopFileName("razermap");
-    app.setWindowIcon(QIcon::fromTheme("razermap", QIcon(":/razermap.svg")));
+    app.setDesktopFileName("omapse");
+    app.setWindowIcon(QIcon::fromTheme("omapse", QIcon(":/omapse.svg")));
 
     QQuickStyle::setStyle("Material");
 

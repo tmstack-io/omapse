@@ -8,7 +8,7 @@
 
 #include <cstdint>
 
-namespace razermap {
+namespace omapse {
 
 struct OutputEvent {
     uint16_t type = 0;
@@ -70,4 +70,4 @@ private:
     QList<uint16_t> m_stickHeldCodes;
 };
 
-} // namespace razermap
+} // namespace omapse

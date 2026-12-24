@@ -9,7 +9,7 @@
 
 #include <cstdint>
 
-namespace razermap {
+namespace omapse {
 
 /// 本体メモリのボタン割り当ての種別。名前はSynapseの呼び方に合わせる。
 enum class AssignmentKind : uint8_t {
@@ -76,4 +76,4 @@ bool parseAssignment(const QByteArray &arguments, uint8_t profile, uint8_t butto
 /// 全プロファイル、両レイヤーの割り当てを読む。送るのは読み取り命令だけで、本体は書き換えない。
 OnboardSnapshot readOnboardAssignments(RazerHid &hid, uint8_t transactionId, const QList<OnboardButton> &buttons);
 
-} // namespace razermap
+} // namespace omapse

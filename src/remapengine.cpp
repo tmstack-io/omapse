@@ -2,7 +2,7 @@
 
 #include <linux/input-event-codes.h>
 
-namespace razermap {
+namespace omapse {
 
 namespace {
 
@@ -353,4 +353,4 @@ QList<OutputEvent> RemapEngine::releaseAll() {
     return out;
 }
 
-} // namespace razermap
+} // namespace omapse

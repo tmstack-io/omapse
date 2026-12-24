@@ -8,7 +8,7 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-namespace razermap {
+namespace omapse {
 
 namespace {
 
@@ -139,4 +139,4 @@ RazerReply RazerHid::send(const RazerCommand &command) {
     return parseRazerReply(response, command);
 }
 
-} // namespace razermap
+} // namespace omapse

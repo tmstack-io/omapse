@@ -21,7 +21,7 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-namespace razermap {
+namespace omapse {
 
 namespace {
 
@@ -81,7 +81,7 @@ int createVirtualUinput(QString *error) {
         enableBit(UI_SET_RELBIT, rel);
 
     struct uinput_setup usetup{};
-    std::snprintf(usetup.name, UINPUT_MAX_NAME_SIZE, "Razermap Virtual Input");
+    std::snprintf(usetup.name, UINPUT_MAX_NAME_SIZE, "Omapse Virtual Input");
     usetup.id.bustype = BUS_VIRTUAL;
     usetup.id.vendor = 0x1532;
     usetup.id.product = 0x9999;
@@ -438,7 +438,7 @@ void EvdevRunner::applyDockResult(const DockQueryResult &result) {
     const bool hadAnswer = m_dockAnswered && m_dock.error.isEmpty();
     if (hadAnswer && !result.error.isEmpty()) {
         // 一度の失敗でマウスを見失わないよう、前の応答を使い続ける。
-        qWarning("razermap: Mouse Dock Pro query failed: %s", qPrintable(result.error));
+        qWarning("omapse: Mouse Dock Pro query failed: %s", qPrintable(result.error));
         return;
     }
     if (m_dockAnswered && m_dock == result)
@@ -638,7 +638,7 @@ void EvdevRunner::workerLoop() {
         qint64 lastAttemptMs = 0;
         QString lastError;
     };
-    // Razermapが書き換える前の、スティックの向きと出力先。機器を挿し直しても、最初に読んだ値を持ち続ける。
+    // Omapseが書き換える前の、スティックの向きと出力先。機器を挿し直しても、最初に読んだ値を持ち続ける。
     struct SavedStick {
         uint8_t direction = 0;
         uint8_t output = 0;
@@ -647,7 +647,7 @@ void EvdevRunner::workerLoop() {
     QList<OpenSource> sources;
     QMap<QString, ControlState> controls;
     QMap<QString, SavedStick> savedSticks;
-    // Razermapが書き換える前のDPIのステージと、機器に最後に書いたステージ。
+    // Omapseが書き換える前のDPIのステージと、機器に最後に書いたステージ。
     QMap<QString, DpiStages> savedDpi;
     QMap<QString, DpiStages> writtenDpi;
     QMap<QString, RemapEngine> engines;
@@ -771,7 +771,7 @@ void EvdevRunner::workerLoop() {
         }
         state.applied = error.isEmpty();
         if (error != state.lastError && !error.isEmpty())
-            qWarning("razermap: cannot set up %s: %s", qPrintable(target.deviceId), qPrintable(error));
+            qWarning("omapse: cannot set up %s: %s", qPrintable(target.deviceId), qPrintable(error));
         state.lastError = error;
         // 押している最中に設定を変えると、機器は離したことを知らせてこない。押したままの出力を残さない。
         if (state.applied)
@@ -794,7 +794,7 @@ void EvdevRunner::workerLoop() {
             writtenDpi.insert(deviceId, savedDpi.value(deviceId));
         const QString error = hid.send(deviceModeCommand(false)).error;
         if (!error.isEmpty())
-            qWarning("razermap: cannot return %s to normal mode: %s", qPrintable(state.target.deviceId), qPrintable(error));
+            qWarning("omapse: cannot return %s to normal mode: %s", qPrintable(state.target.deviceId), qPrintable(error));
     };
 
     // 経路を閉じる。その機器の経路がなくなったら、押したままの出力を離す。
@@ -833,12 +833,12 @@ void EvdevRunner::workerLoop() {
                 continue;
             const int fd = ::open(target.path.toLocal8Bit().constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
             if (fd < 0) {
-                qWarning("razermap: cannot open %s: %s", qPrintable(target.path), std::strerror(errno));
+                qWarning("omapse: cannot open %s: %s", qPrintable(target.path), std::strerror(errno));
                 continue;
             }
             const bool grab = target.kind == SourceKind::Evdev || target.kind == SourceKind::Stick;
             if (grab && ::ioctl(fd, EVIOCGRAB, 1) < 0) {
-                qWarning("razermap: cannot grab %s: %s", qPrintable(target.path), std::strerror(errno));
+                qWarning("omapse: cannot grab %s: %s", qPrintable(target.path), std::strerror(errno));
                 ::close(fd);
                 continue;
             }
@@ -870,7 +870,7 @@ void EvdevRunner::workerLoop() {
             RazerHid hid(target.configPath);
             const QString error = hid.openError().isEmpty() ? applyDpi(target, hid) : hid.openError();
             if (!error.isEmpty())
-                qWarning("razermap: cannot set the DPI of %s: %s", qPrintable(target.deviceId), qPrintable(error));
+                qWarning("omapse: cannot set the DPI of %s: %s", qPrintable(target.deviceId), qPrintable(error));
         }
     };
 
@@ -1033,4 +1033,4 @@ void EvdevRunner::workerLoop() {
     ::close(uinputFd);
 }
 
-} // namespace razermap
+} // namespace omapse

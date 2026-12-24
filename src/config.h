@@ -6,7 +6,7 @@
 #include <QString>
 #include <QStringList>
 
-namespace razermap {
+namespace omapse {
 
 enum class ActionKind {
     Default,
@@ -77,4 +77,4 @@ struct AppConfig {
 QString actionKindToString(ActionKind kind);
 ActionKind actionKindFromString(const QString &value);
 
-} // namespace razermap
+} // namespace omapse

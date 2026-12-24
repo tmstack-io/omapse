@@ -6,7 +6,7 @@
 
 #include <cstdint>
 
-namespace razermap {
+namespace omapse {
 
 /// Mouse Dock Proの登録枠1つ分。空の枠は含めない。
 struct DockSlot {
@@ -35,4 +35,4 @@ DockQueryResult parseDockSlotResponse(const QByteArray &report);
 /// hidraw経由でDockに登録枠を問い合わせる。応答を待つので、GUIスレッドでは呼ばない。
 DockQueryResult queryDockSlots(const QString &hidrawPath);
 
-} // namespace razermap
+} // namespace omapse

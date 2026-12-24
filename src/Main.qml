@@ -10,7 +10,7 @@ ApplicationWindow {
     minimumWidth: 1000
     minimumHeight: 640
     visible: true
-    title: "Razermap"
+    title: "Omapse"
     color: theme.background
 
     Material.theme: theme.light ? Material.Light : Material.Dark

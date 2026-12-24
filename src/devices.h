@@ -8,7 +8,7 @@
 
 #include <cstdint>
 
-namespace razermap {
+namespace omapse {
 
 // evdevのキーやボタンとして届かない入力に振る、合成の入力コード。
 // 物理的なキーやボタンと同じ割り当ての仕組みで扱えるようにする。
@@ -105,4 +105,4 @@ const KeyToken *findKeyByEvdevCode(uint32_t evdevCode);
 uint32_t modifierTokenToEvdev(const QString &modifier);
 QString formatKeyCombo(const QStringList &modifiers, const QString &keyToken);
 
-} // namespace razermap
+} // namespace omapse

@@ -9,7 +9,7 @@
 #include <cstdint>
 #include <optional>
 
-namespace razermap {
+namespace omapse {
 
 // 機器宛の命令に使うトランザクションID。Dockやレシーバー経由でも、この値ならマウス本体に届く。
 constexpr uint8_t kDeviceTransactionId = 0x1f;
@@ -55,4 +55,4 @@ std::optional<DpiStages> parseDpiStages(const QByteArray &arguments);
 /// DPIのステージ一覧を書く命令。機器はすぐに有効なステージのDPIへ切り替わる。
 RazerCommand dpiStagesCommand(const DpiStages &stages);
 
-} // namespace razermap
+} // namespace omapse

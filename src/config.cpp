@@ -13,7 +13,7 @@
 
 #include <algorithm>
 
-namespace razermap {
+namespace omapse {
 
 QString actionKindToString(ActionKind kind) {
     switch (kind) {
@@ -251,7 +251,7 @@ AppConfig AppConfig::makeDefault() {
 
 QString AppConfig::defaultPath() {
     const QString base = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
-    return (base.isEmpty() ? QDir::homePath() + "/.config" : base) + "/razermap/config.json";
+    return (base.isEmpty() ? QDir::homePath() + "/.config" : base) + "/omapse/config.json";
 }
 
 AppConfig AppConfig::load(const QString &path, QString *error) {
@@ -333,4 +333,4 @@ AppConfig AppConfig::fromJson(const QJsonObject &obj) {
     return cfg;
 }
 
-} // namespace razermap
+} // namespace omapse

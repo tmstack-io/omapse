@@ -2,7 +2,7 @@
 
 #include "razerreport.h"
 
-namespace razermap {
+namespace omapse {
 
 namespace {
 
@@ -68,4 +68,4 @@ DockQueryResult queryDockSlots(const QString &hidrawPath) {
     return parseDockSlotResponse(response);
 }
 
-} // namespace razermap
+} // namespace omapse

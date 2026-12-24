@@ -1,6 +1,6 @@
 #include "devicemode.h"
 
-namespace razermap {
+namespace omapse {
 
 namespace {
 
@@ -110,4 +110,4 @@ RazerCommand dpiStagesCommand(const DpiStages &stages) {
     return {kDeviceTransactionId, kDpiClass, kSetDpiStages, uint8_t(arguments.size()), arguments};
 }
 
-} // namespace razermap
+} // namespace omapse

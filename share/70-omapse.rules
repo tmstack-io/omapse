@@ -1,4 +1,4 @@
-# Razermapが扱うRazer機器の入力を、ログイン中のユーザーが読めるようにする。
+# Omapseが扱うRazer機器の入力を、ログイン中のユーザーが読めるようにする。
 # 製品番号はsrc/devices.cppの対応機器と、Mouse Dock Pro（00a4）に合わせる。
 # uaccessは73-seat-late.rulesが処理するので、それより前の番号で読ませる。
 # キーボード（BlackWidow V4 75%、02a5）を含むので、ログイン中のユーザーの権限で動くプログラムは、その打鍵を読める。

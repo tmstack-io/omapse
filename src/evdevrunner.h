@@ -19,7 +19,7 @@
 #include <mutex>
 #include <thread>
 
-namespace razermap {
+namespace omapse {
 
 /// 機器がPCにつながっている経路。値が小さいほど、状態の表示で優先する。
 enum class DeviceLink {
@@ -74,7 +74,7 @@ struct PermissionStatus {
 
 // 機器の検出、権限の確認、そして機器の入力 -> RemapEngine -> uinputと流すリマップ用のスレッドを受け持つ。
 // リマップ中は機器をドライバーモードにする。このモードの機器は、本体メモリの割り当てに関係なく
-// 決まった入力を送るので、変換の結果がRazermapのプロファイルだけで決まる。
+// 決まった入力を送るので、変換の結果がOmapseのプロファイルだけで決まる。
 // マウスのDPIのステージは、使用中のプロファイルのものを機器に書き、止めるときに元へ戻す。
 class EvdevRunner : public QObject {
     Q_OBJECT
@@ -206,4 +206,4 @@ private:
     std::thread m_thread;
 };
 
-} // namespace razermap
+} // namespace omapse

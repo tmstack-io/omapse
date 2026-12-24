@@ -92,7 +92,7 @@ public:
 
     QString activeWindowClass() const { return m_hyprland.windowClass(); }
     bool hyprlandConnected() const { return m_hyprland.connected(); }
-    /// 最後にフォーカスした、Razermap以外のアプリのウィンドウクラス。
+    /// 最後にフォーカスした、Omapse以外のアプリのウィンドウクラス。
     QString lastAppClass() const { return m_lastAppClass; }
 
     bool remapperRunning() const { return m_runner.running(); }
@@ -153,7 +153,7 @@ public:
     // CLIのJSON出力とテスト用。
     QJsonObject statusJson() const;
     QJsonObject devicesJson() const;
-    const razermap::AppConfig &config() const { return m_config; }
+    const omapse::AppConfig &config() const { return m_config; }
 
 signals:
     void stateChanged();
@@ -171,9 +171,9 @@ private:
 
     QString m_configPath;
     bool m_hardwareEnabled = true;
-    razermap::AppConfig m_config;
+    omapse::AppConfig m_config;
     HyprlandWatcher m_hyprland;
-    razermap::EvdevRunner m_runner;
+    omapse::EvdevRunner m_runner;
 
     QString m_selectedDeviceId = "tartarus-v2-pro";
     QString m_selectedControlId;

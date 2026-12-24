@@ -1,13 +1,23 @@
-# Razermap
+# Omapse
 
-A Synapse-style key remapper for Razer devices built for Omarchy and Hyprland using C++ and Qt Quick.
+A key remapper for Razer devices on Omarchy, built with C++ and Qt Quick. It does a small part of what Razer Synapse does on Windows: profiles for each device, button remapping, and DPI stages.
+
+Omapse is an unofficial project, not affiliated with or endorsed by Razer Inc. or by Omarchy. RAZER is the trademark or registered trademark of Razer Inc.
+
+## Scope
+
+Omapse is written for one desk. It supports the four devices below and no others, because each one was added by recording what the actual device sends: button numbers and commands differ between models, so there is no generic mode for a device that is not listed. It also relies on Omarchy (Hyprland, the Omarchy theme and language, and systemd's `uaccess`) and has not been tried on any other distribution.
+
+While it runs, Omapse changes a device's mode and its active stick and DPI settings, as [How Remapping Works](#how-remapping-works) describes. It comes with no warranty.
 
 ## Supported Devices
 
 - **Razer Tartarus V2 Pro** (`1532:02eb`) — 27 keys, the three buttons beside the thumbstick, the thumbstick click, and the analog thumbstick as 4-Way / 8-Way keys or as a gamepad stick
-- **Razer Viper V3 Pro** (`1532:00c1` / `00c0` / `00b8`) — primary buttons, scroll wheel, thumb side buttons, the bottom button, and DPI stages
-- **Razer Naga V3 Pro** (`1532:00e8` / `00e7`, plus Naga V2 Pro) — every top and edge button, the tilt wheel, the bottom button, the magnetic side plate switcher (2 / 6 / 12 buttons), and DPI stages
+- **Razer Viper V3 Pro** (`1532:00c1`) — primary buttons, scroll wheel, thumb side buttons, the bottom button, and DPI stages
+- **Razer Naga V3 Pro** through a Razer Mouse Dock Pro (`1532:00a4`) — every top and edge button, the tilt wheel, the bottom button, the magnetic side plate switcher (2 / 6 / 12 buttons), and DPI stages
 - **Razer BlackWidow V4 75%** (`1532:02a5`, Japanese layout) — every key, `Fn`, the two round buttons, and the roller
+
+These are the connections that were tested: the Tartarus and the BlackWidow by cable, the Viper through its own wireless receiver, and the Naga through the dock. The following are recognized because they should behave the same, but none of them has been tried: the Viper V3 Pro by cable (`1532:00c0`), the Naga V3 Pro by cable or through its own receiver (`00e7` / `00e8`), the Viper V3 HyperSpeed (`00b8`), and the Naga V2 Pro (`00a7` / `00a8`). Layouts of the BlackWidow other than the Japanese one are not drawn.
 
 ## Features
 
@@ -18,8 +28,8 @@ A Synapse-style key remapper for Razer devices built for Omarchy and Hyprland us
 - Editing a profile never changes the one in use: the list picks what you edit, and the focused app (or "Use this profile" with auto-switching off) picks what the remapper uses
 - Linux `evdev` + `uinput` remapper engine with stuck-key protection on mid-hold profile switches
 - Independent of what is stored on the device: see [How Remapping Works](#how-remapping-works)
-- Headless CLI and daemon subcommands (`razermap daemon`, `razermap devices --json`, `razermap status --json`)
-- `razermap onboard --json` reads the button assignments stored on a Naga V3 Pro through the Mouse Dock Pro, without changing them
+- Headless CLI and daemon subcommands (`omapse daemon`, `omapse devices --json`, `omapse status --json`)
+- `omapse onboard --json` reads the button assignments stored on a Naga V3 Pro through the Mouse Dock Pro, without changing them
 
 ## Keyboard Shortcuts
 
@@ -35,25 +45,25 @@ A Synapse-style key remapper for Razer devices built for Omarchy and Hyprland us
 
 ## Permissions for Live Remapping
 
-Razermap reads `/dev/input/event*`, talks to the devices over `/dev/hidraw*`, and writes `/dev/uinput` as your own user. It needs no other driver or daemon: the kernel's standard HID drivers handle the devices. Install the udev rule, which lets the logged-in user use the supported Razer devices (and nothing else) and create the virtual output device. The supported devices include a keyboard, so with the rule installed any program running as you can read what is typed on it:
+Omapse reads `/dev/input/event*`, talks to the devices over `/dev/hidraw*`, and writes `/dev/uinput` as your own user. It needs no other driver or daemon: the kernel's standard HID drivers handle the devices. Install the udev rule, which lets the logged-in user use the supported Razer devices (and nothing else) and create the virtual output device. The supported devices include a keyboard, so with the rule installed any program running as you can read what is typed on it:
 
 ```bash
-sudo install -m 0644 share/70-razermap.rules /etc/udev/rules.d/70-razermap.rules
+sudo install -m 0644 share/70-omapse.rules /etc/udev/rules.d/70-omapse.rules
 sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
-`razermap status` lists anything that is still missing.
+`omapse status` lists anything that is still missing.
 
 ## How Remapping Works
 
-While the remapper runs, Razermap puts each device into its driver mode. In that mode the device ignores the button assignments in its onboard memory and always sends the same input for the same button, so what a button does depends only on the Razermap profile in use, not on what Synapse or another computer stored on the device.
+While the remapper runs, Omapse puts each device into its driver mode. In that mode the device ignores the button assignments in its onboard memory and always sends the same input for the same button, so what a button does depends only on the Omapse profile in use, not on what Synapse or another computer stored on the device.
 
 - Buttons the device has no standard key for (the Naga's extra top and edge buttons and its wheel tilt, the Tartarus's thumb buttons and stick click, the Viper's bottom button) arrive as vendor reports over hidraw. They do nothing until a profile gives them a key.
-- The Tartarus thumbstick arrives as a gamepad stick. In the 4-Way and 8-Way modes Razermap takes it over and sends a key for each direction; in the Analog mode it leaves the stick to the device's own gamepad. The stick's orientation and whether it is the left or the right stick are written to the device's active settings when the remapper starts and when the profile changes.
-- The Naga reports which side plate is attached, and tells Razermap when it is swapped. The window marks the attached plate, and the remapper uses that plate's bindings. The plate picker only chooses which plate's layout you are editing, so the 2-, 6-, and 12-button plates can each be set up whichever one is on the mouse.
-- A mouse in driver mode no longer switches DPI by itself, so Razermap does it. Each profile holds its own DPI stages and which one is active; Razermap writes them to the mouse's active settings when the remapper starts, when the profile changes, and when a button bound to a DPI action is pressed. As in normal mode, the Viper's bottom button steps to the next stage and the Naga's two buttons beside the left button step up and down. A profile with no stages yet takes the ones the mouse had the first time it is used.
-- The BlackWidow sends its `Fn` key and round buttons as vendor reports and its roller as a mouse wheel, and in driver mode it no longer acts on them itself. Razermap gives them the keys the keyboard sends in its normal mode: Play/Pause and Mute for the round buttons, volume for the roller, and, while `Fn` is held, Print Screen on `P`, Sleep on `Del`, Home on `PgUp`, End on `PgDn`, and Num Lock on `Ins`. The round buttons and the roller can be rebound like any key; the `Fn` combinations are fixed, and stop when `Fn` itself is bound to a key or disabled. The layout shown is the one the switches have, whatever keycaps are on them.
-- When the remapper stops, the device returns to its normal mode, and the stick settings and DPI stages to what they were. These active settings are the only things Razermap writes to a device; the profiles saved in its onboard memory are not touched. If Razermap is killed before it can do that, the device stays in driver mode until it is powered off and on, or until Razermap runs again, and a mouse keeps the DPI stages Razermap last wrote.
+- The Tartarus thumbstick arrives as a gamepad stick. In the 4-Way and 8-Way modes Omapse takes it over and sends a key for each direction; in the Analog mode it leaves the stick to the device's own gamepad. The stick's orientation and whether it is the left or the right stick are written to the device's active settings when the remapper starts and when the profile changes.
+- The Naga reports which side plate is attached, and tells Omapse when it is swapped. The window marks the attached plate, and the remapper uses that plate's bindings. The plate picker only chooses which plate's layout you are editing, so the 2-, 6-, and 12-button plates can each be set up whichever one is on the mouse.
+- A mouse in driver mode no longer switches DPI by itself, so Omapse does it. Each profile holds its own DPI stages and which one is active; Omapse writes them to the mouse's active settings when the remapper starts, when the profile changes, and when a button bound to a DPI action is pressed. As in normal mode, the Viper's bottom button steps to the next stage and the Naga's two buttons beside the left button step up and down. A profile with no stages yet takes the ones the mouse had the first time it is used.
+- The BlackWidow sends its `Fn` key and round buttons as vendor reports and its roller as a mouse wheel, and in driver mode it no longer acts on them itself. Omapse gives them the keys the keyboard sends in its normal mode: Play/Pause and Mute for the round buttons, volume for the roller, and, while `Fn` is held, Print Screen on `P`, Sleep on `Del`, Home on `PgUp`, End on `PgDn`, and Num Lock on `Ins`. The round buttons and the roller can be rebound like any key; the `Fn` combinations are fixed, and stop when `Fn` itself is bound to a key or disabled. The layout shown is the one the switches have, whatever keycaps are on them.
+- When the remapper stops, the device returns to its normal mode, and the stick settings and DPI stages to what they were. These active settings are the only things Omapse writes to a device; the profiles saved in its onboard memory are not touched. If Omapse is killed before it can do that, the device stays in driver mode until it is powered off and on, or until Omapse runs again, and a mouse keeps the DPI stages Omapse last wrote.
 - Functions the device performed by itself through its onboard assignments, such as switching between the profiles saved on a mouse, or the BlackWidow's backlight brightness (`Fn`+`F11`/`F12`), macro recording (`Fn`+`F9`), and gaming mode (`Fn`+`F10`), are not carried out in driver mode.
 
 ## Connection States
@@ -68,7 +78,7 @@ While the remapper runs, Razermap puts each device into its driver mode. In that
 
 The state is shown by the shape of the mark beside each device (filled, half, or hollow) as well as in words, so it reads on themes whose colors are all alike.
 
-A Mouse Dock Pro shows up under its own USB id whatever mouse it carries, so Razermap asks the dock which mouse is paired with it and remaps the dock's input as that mouse.
+A Mouse Dock Pro shows up under its own USB id whatever mouse it carries, so Omapse asks the dock which mouse is paired with it and remaps the dock's input as that mouse.
 
 ## Build & Test
 
@@ -78,4 +88,4 @@ A Mouse Dock Pro shows up under its own USB id whatever mouse it carries, so Raz
 cmake --install build --prefix ~/.local
 ```
 
-Config is saved atomically to `~/.config/razermap/config.json`.
+Config is saved atomically to `~/.config/omapse/config.json`.
