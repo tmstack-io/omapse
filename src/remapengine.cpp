@@ -12,8 +12,7 @@ constexpr int64_t kStickLeave = 11469;
 
 QList<uint16_t> resolveActionCodes(const BindingAction &action) {
     QList<uint16_t> codes;
-    static const QStringList kModifiers{"Ctrl", "Shift", "Alt", "Super"};
-    for (const QString &mod : kModifiers) {
+    for (const QString &mod : knownModifiers()) {
         if (action.modifiers.contains(mod)) {
             if (const uint32_t code = modifierTokenToEvdev(mod); code != 0)
                 codes.append(static_cast<uint16_t>(code));

@@ -67,7 +67,7 @@ Rectangle {
 
     // 一覧の中の、今の割り当ての行。Shift付きの割り当ては、Shiftを押しながら出る文字の行があればその行。
     function keyIndexForToken(tok) {
-        const shift = currentModifiers.indexOf("Shift") >= 0
+        const shift = currentModifiers.indexOf("Shift") >= 0 || currentModifiers.indexOf("RShift") >= 0
         let plain = -1
         for (let i = 0; i < keyOptions.length; ++i) {
             if (keyOptions[i].token !== tok)
@@ -279,26 +279,40 @@ Rectangle {
                 visible: editor.shownKind === "key" && !editor.currentKeyToken.startsWith("DPI_")
                 spacing: 6
 
-                Label {
-                    text: qsTr("Modifiers")
-                    font.pixelSize: 11
-                    color: theme.colors.muted
-                }
+                // 左側と右側の修飾キーを、1行ずつ出す。右側の名前は"R"で始まる。
+                Repeater {
+                    model: [
+                        { title: qsTr("Left modifiers"), modifiers: ["Ctrl", "Shift", "Alt", "Super"] },
+                        { title: qsTr("Right modifiers"), modifiers: ["RCtrl", "RShift", "RAlt", "RSuper"] }
+                    ]
+                    delegate: ColumnLayout {
+                        id: side
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: 6
 
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 6
+                        Label {
+                            text: side.modelData.title
+                            font.pixelSize: 11
+                            color: theme.colors.muted
+                        }
 
-                    Repeater {
-                        model: ["Ctrl", "Shift", "Alt", "Super"]
-                        delegate: ActionButton {
-                            required property string modelData
-                            objectName: "mod_" + modelData
+                        RowLayout {
                             Layout.fillWidth: true
-                            implicitWidth: 0
-                            text: modelData
-                            primary: editor.currentModifiers.indexOf(modelData) >= 0
-                            onClicked: editor.toggleModifier(modelData)
+                            spacing: 6
+
+                            Repeater {
+                                model: side.modelData.modifiers
+                                delegate: ActionButton {
+                                    required property string modelData
+                                    objectName: "mod_" + modelData
+                                    Layout.fillWidth: true
+                                    implicitWidth: 0
+                                    text: modelData.startsWith("R") ? modelData.slice(1) : modelData
+                                    primary: editor.currentModifiers.indexOf(modelData) >= 0
+                                    onClicked: editor.toggleModifier(modelData)
+                                }
+                            }
                         }
                     }
                 }
@@ -332,13 +346,18 @@ Rectangle {
                         editor.capturing = false
                         const option = editor.keyOptions[index]
                         const mods = []
+                        const shifts = []
                         // Shiftありとなしの両方の行があるキーは、選んだ行がShiftの有無を決める。
                         for (let i = 0; editor.currentKind === "key" && i < editor.currentModifiers.length; ++i) {
-                            if (!option.shiftPair || editor.currentModifiers[i] !== "Shift")
-                                mods.push(editor.currentModifiers[i])
+                            const mod = editor.currentModifiers[i]
+                            if (option.shiftPair && (mod === "Shift" || mod === "RShift"))
+                                shifts.push(mod)
+                            else
+                                mods.push(mod)
                         }
+                        // すでに選んでいたShiftの左右は、そのまま使う。
                         if (option.shift)
-                            mods.push("Shift")
+                            mods.push(...(shifts.length > 0 ? shifts : ["Shift"]))
                         editor.setComboRequested(mods, option.token)
                     }
                 }

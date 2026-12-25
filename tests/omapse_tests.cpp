@@ -550,12 +550,19 @@ private slots:
         plates.bindings.insert("p12_1", {ActionKind::KeyCombo, {}, "KEY_F15"});
         plates.bindings.insert("p6_1", {ActionKind::KeyCombo, {}, "KEY_F16"});
         plates.bindings.insert("p12_2", {ActionKind::KeyCombo, {"Ctrl", "Shift"}, ""});
+        plates.bindings.insert("p12_3", {ActionKind::KeyCombo, {"RAlt", "Ctrl"}, "KEY_N"});
         nagaEngine.setProfile(plates, "12");
         // 修飾キーだけの割り当ては、その修飾キーを押して離す。
         const auto modifiersDown = nagaEngine.processKey(KEY_2, 1);
         QCOMPARE(modifiersDown[0], (OutputEvent{EV_KEY, KEY_LEFTCTRL, 1}));
         QCOMPARE(modifiersDown[1], (OutputEvent{EV_KEY, KEY_LEFTSHIFT, 1}));
         QCOMPARE(nagaEngine.processKey(KEY_2, 0)[0], (OutputEvent{EV_KEY, KEY_LEFTSHIFT, 0}));
+        // 右側の修飾キーは、右側のキーを押す。
+        const auto rightAlt = nagaEngine.processKey(KEY_3, 1);
+        QCOMPARE(rightAlt[0], (OutputEvent{EV_KEY, KEY_LEFTCTRL, 1}));
+        QCOMPARE(rightAlt[1], (OutputEvent{EV_KEY, KEY_RIGHTALT, 1}));
+        QCOMPARE(rightAlt[2], (OutputEvent{EV_KEY, KEY_N, 1}));
+        nagaEngine.processKey(KEY_3, 0);
         QCOMPARE(nagaEngine.processKey(KEY_1, 1, &ctrlId)[0], (OutputEvent{EV_KEY, KEY_F15, 1}));
         QCOMPARE(ctrlId, QString("p12_1"));
         // 押している途中でプレートが変わっても、押したときのキーを離す。
@@ -1010,6 +1017,10 @@ private slots:
         QCOMPARE(us.tokenForCharacter(U'A', true, &shifted)->token, QString("KEY_A"));
         QVERIFY(!shifted);
         QCOMPARE(us.formatKeyCombo({"Shift", "Ctrl"}, "KEY_EQUAL"), QString("Ctrl+Shift+="));
+        // 右側の修飾キーは"R"を付けて表示し、設定に保存しても左右が残る。
+        const BindingAction rightAlt{ActionKind::KeyCombo, {"RAlt", "Ctrl"}, "KEY_N"};
+        QCOMPARE(rightAlt.displayText(us), QString("Ctrl+RAlt+N"));
+        QCOMPARE(BindingAction::fromJson(rightAlt.toJson()).modifiers, QStringList({"Ctrl", "RAlt"}));
 
         // 日本語配列: 同じキーが別の文字を出す。同じ文字を出す2つのキーは、US配列での名前で見分ける。
         KeyboardLayout japanese;
@@ -1680,6 +1691,11 @@ private slots:
         QVERIFY(!editor->property("capturing").toBool());
         click(window, item(root, "mod_Shift"));
         QCOMPARE(bindingValue->property("text").toString(), QString("Ctrl+Shift"));
+        // 右側の修飾キーは、左側と別に選べる。
+        click(window, item(root, "mod_RAlt"));
+        QCOMPARE(bindingValue->property("text").toString(), QString("Ctrl+Shift+RAlt"));
+        QCOMPARE(backend.selectedControl().value("modifiers").toStringList(), QStringList({"Ctrl", "Shift", "RAlt"}));
+        click(window, item(root, "mod_RAlt"));
         click(window, item(root, "mod_Ctrl"));
         click(window, item(root, "mod_Shift"));
         QCOMPARE(backend.selectedControl().value("kind").toString(), QString("default"));

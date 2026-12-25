@@ -18,7 +18,7 @@ enum class ActionKind {
 
 struct BindingAction {
     ActionKind kind = ActionKind::Default;
-    QStringList modifiers; // "Ctrl"・"Shift"・"Alt"・"Super"のうち使うもの
+    QStringList modifiers; // knownModifiers()のうち使うもの。例: "Ctrl"（左）、"RAlt"（右）
     QString key;           // キーの名前。例: "KEY_C"、"BTN_MIDDLE"
 
     bool operator==(const BindingAction &other) const {

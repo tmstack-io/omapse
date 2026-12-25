@@ -24,7 +24,7 @@ These are the connections that were tested: the Tartarus and the BlackWidow by c
 ## Features
 
 - Visual click-to-bind device layouts following your live Omarchy theme (light/dark, palette, and Hyprland corner radius) and display language (`en`, `ja`, `da`)
-- Key & shortcut remapping with live shortcut capture, modifier toggles, mouse buttons, media keys, and per-button disable
+- Key & shortcut remapping with live shortcut capture, toggles for the left and the right modifier keys, mouse buttons, media keys, and per-button disable
 - Keys are named by what they type on your keyboard layout, which Omapse reads from Hyprland: on a Japanese layout the key right of `-` is listed as `^`, on a US layout as `=`. The list also has the characters typed with `Shift` (picking `!` binds `Shift`+`1`) and the numeric keypad
 - Up to five DPI stages per mouse profile, switched from the window or by any button bound to Next DPI, DPI +, or DPI −
 - Per-device profiles with event-driven **Hyprland active-window auto-switching** (via Hyprland's IPC event socket). Each profile lists the apps that switch to it, picked from the apps that are open or entered as a window class (`*` matches any text)

@@ -876,8 +876,7 @@ void Backend::setBindingKeyCombo(const QStringList &modifiers, const QString &ke
         return;
     BindingAction action;
     action.kind = ActionKind::KeyCombo;
-    static const QStringList kModifiers{"Ctrl", "Shift", "Alt", "Super"};
-    for (const QString &mod : kModifiers) {
+    for (const QString &mod : knownModifiers()) {
         if (modifiers.contains(mod))
             action.modifiers.append(mod);
     }

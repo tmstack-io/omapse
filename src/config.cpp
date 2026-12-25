@@ -50,8 +50,7 @@ QJsonObject BindingAction::toJson() const {
     obj.insert("kind", actionKindToString(kind));
     if (kind == ActionKind::KeyCombo) {
         QJsonArray mods;
-        static const QStringList kModifiers{"Ctrl", "Shift", "Alt", "Super"};
-        for (const QString &mod : kModifiers) {
+        for (const QString &mod : knownModifiers()) {
             if (modifiers.contains(mod))
                 mods.append(mod);
         }

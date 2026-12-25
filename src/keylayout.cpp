@@ -87,8 +87,7 @@ const KeyToken *KeyLabels::tokenForCharacter(char32_t character, bool shiftHeld,
 
 QString KeyLabels::formatKeyCombo(const QStringList &modifiers, const QString &keyToken) const {
     QStringList parts;
-    static const QStringList kModifiers{"Ctrl", "Shift", "Alt", "Super"};
-    for (const QString &mod : kModifiers) {
+    for (const QString &mod : knownModifiers()) {
         if (modifiers.contains(mod))
             parts << mod;
     }

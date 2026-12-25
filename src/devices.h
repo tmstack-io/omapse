@@ -105,6 +105,8 @@ const KeyToken *findKeyByQtKey(int qtKey);
 const KeyToken *findKeypadKeyByQtKey(int qtKey);
 /// evdevのコードからキーを探す。一覧になければnullptr。
 const KeyToken *findKeyByEvdevCode(uint32_t evdevCode);
+/// 割り当てに使える修飾キーの名前。押す順と表示の順に並ぶ。"Ctrl"などは左側、"RCtrl"などは右側のキー。
+const QStringList &knownModifiers();
 uint32_t modifierTokenToEvdev(const QString &modifier);
 
 } // namespace omapse

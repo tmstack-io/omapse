@@ -597,6 +597,11 @@ const KeyToken *findKeyByEvdevCode(uint32_t evdevCode) {
     return nullptr;
 }
 
+const QStringList &knownModifiers() {
+    static const QStringList modifiers{"Ctrl", "Shift", "Alt", "Super", "RCtrl", "RShift", "RAlt", "RSuper"};
+    return modifiers;
+}
+
 uint32_t modifierTokenToEvdev(const QString &modifier) {
     if (modifier == "Ctrl")
         return KEY_LEFTCTRL;
@@ -606,6 +611,14 @@ uint32_t modifierTokenToEvdev(const QString &modifier) {
         return KEY_LEFTALT;
     if (modifier == "Super")
         return KEY_LEFTMETA;
+    if (modifier == "RCtrl")
+        return KEY_RIGHTCTRL;
+    if (modifier == "RShift")
+        return KEY_RIGHTSHIFT;
+    if (modifier == "RAlt")
+        return KEY_RIGHTALT;
+    if (modifier == "RSuper")
+        return KEY_RIGHTMETA;
     return 0;
 }
 
