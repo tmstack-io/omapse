@@ -549,7 +549,13 @@ private slots:
         Profile plates;
         plates.bindings.insert("p12_1", {ActionKind::KeyCombo, {}, "KEY_F15"});
         plates.bindings.insert("p6_1", {ActionKind::KeyCombo, {}, "KEY_F16"});
+        plates.bindings.insert("p12_2", {ActionKind::KeyCombo, {"Ctrl", "Shift"}, ""});
         nagaEngine.setProfile(plates, "12");
+        // 修飾キーだけの割り当ては、その修飾キーを押して離す。
+        const auto modifiersDown = nagaEngine.processKey(KEY_2, 1);
+        QCOMPARE(modifiersDown[0], (OutputEvent{EV_KEY, KEY_LEFTCTRL, 1}));
+        QCOMPARE(modifiersDown[1], (OutputEvent{EV_KEY, KEY_LEFTSHIFT, 1}));
+        QCOMPARE(nagaEngine.processKey(KEY_2, 0)[0], (OutputEvent{EV_KEY, KEY_LEFTSHIFT, 0}));
         QCOMPARE(nagaEngine.processKey(KEY_1, 1, &ctrlId)[0], (OutputEvent{EV_KEY, KEY_F15, 1}));
         QCOMPARE(ctrlId, QString("p12_1"));
         // 押している途中でプレートが変わっても、押したときのキーを離す。
@@ -1664,6 +1670,22 @@ private slots:
         QVERIFY(pickKey("F5"));
         QCOMPARE(bindingValue->property("text").toString(), QString("Shift+F5"));
         QVERIFY(pickKey("M"));
+
+        // キーを選ぶ前でも修飾キーを選べる。修飾キーだけの割り当てになり、全部外すと既定の動作へ戻る。
+        click(window, item(root, "ctrl_k03"));
+        click(window, item(root, "mode_key"));
+        QTRY_VERIFY(item(root, "mod_Ctrl")->isVisible());
+        click(window, item(root, "mod_Ctrl"));
+        QCOMPARE(backend.selectedControl().value("bindingText").toString(), QString("Ctrl"));
+        QVERIFY(!editor->property("capturing").toBool());
+        click(window, item(root, "mod_Shift"));
+        QCOMPARE(bindingValue->property("text").toString(), QString("Ctrl+Shift"));
+        click(window, item(root, "mod_Ctrl"));
+        click(window, item(root, "mod_Shift"));
+        QCOMPARE(backend.selectedControl().value("kind").toString(), QString("default"));
+        QCOMPARE(editor->property("shownKind").toString(), QString("key"));
+        QVERIFY(item(root, "mod_Ctrl")->isVisible());
+        click(window, item(root, "ctrl_k02"));
 
         // 右列の切り替えで無効にし、標準へ戻す。
         click(window, item(root, "mode_disabled"));

@@ -55,7 +55,14 @@ Rectangle {
             mods.splice(idx, 1)
         else
             mods.push(mod)
-        editor.setComboRequested(mods, currentKeyToken)
+        capturing = false
+        // キーがなく修飾キーも全部外したら、割り当てるものがない。キーを選ぶ状態のまま、既定の動作へ戻す。
+        if (mods.length === 0 && currentKeyToken === "") {
+            choosingKey = true
+            editor.setDefaultRequested()
+        } else {
+            editor.setComboRequested(mods, currentKeyToken)
+        }
     }
 
     // 一覧の中の、今の割り当ての行。Shift付きの割り当ては、Shiftを押しながら出る文字の行があればその行。
@@ -267,8 +274,9 @@ Rectangle {
 
             ColumnLayout {
                 Layout.fillWidth: true
+                // キーを選ぶ前でも選べる。修飾キーだけを選ぶと、その修飾キーを押すボタンになる。
                 // DPIを切り替える動作は、修飾キーと組み合わせない。
-                visible: editor.currentKind === "key" && !editor.currentKeyToken.startsWith("DPI_")
+                visible: editor.shownKind === "key" && !editor.currentKeyToken.startsWith("DPI_")
                 spacing: 6
 
                 Label {
