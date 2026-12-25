@@ -34,6 +34,25 @@ These are the connections that were tested: the Tartarus and the BlackWidow by c
 - `omapse devices --json` and `omapse status --json` report the devices and the remapper from the command line
 - `omapse onboard --json` reads the button assignments stored on a Naga V3 Pro through the Mouse Dock Pro, without changing them
 
+## Install
+
+Omapse is installed from its source. Building needs CMake, a C++17 compiler, and Qt 6 (`qt6-base` and `qt6-declarative`; `qt6-svg` draws the icon at run time). Omarchy already has all of them.
+
+```bash
+git clone https://github.com/tmstack-io/omapse.git
+cd omapse
+./bin/install
+```
+
+`bin/install` builds Omapse and installs it under `~/.local`, where the app launcher finds it. It also installs the udev rule described under [Permissions for Live Remapping](#permissions-for-live-remapping), and asks for your `sudo` password to do so. Then open Omapse and press **Start**.
+
+To update, pull the new version and run `bin/install` again. It leaves the udev rule alone when that has not changed, and restarts a running daemon so that it uses the new version:
+
+```bash
+git pull
+./bin/install
+```
+
 ## Keyboard Shortcuts
 
 | Key | Action |
@@ -58,12 +77,12 @@ The remapping is done by a daemon, `omapse daemon`, and not by the window. The w
   ```
 
 - The daemon reads `~/.config/omapse/config.json` again whenever the file changes, so what you change in the window, or by hand, applies at once.
-- Only one daemon runs at a time. `pkill -f "omapse daemon"` ends it, and it puts the devices back into their normal mode before it exits. After installing a new version, end the daemon and start it again.
+- Only one daemon runs at a time. `pkill -f "omapse daemon"` ends it, and it puts the devices back into their normal mode before it exits. `bin/install` restarts it with the new version.
 - While the daemon runs, it is the only program that talks to the devices: `omapse devices` and `omapse status` ask the daemon. Without it, the window cannot show which devices are connected, and says so.
 
 ## Permissions for Live Remapping
 
-Omapse reads `/dev/input/event*`, talks to the devices over `/dev/hidraw*`, and writes `/dev/uinput` as your own user. It needs no driver of its own and no service from another project: the kernel's standard HID drivers handle the devices. Install the udev rule, which lets the logged-in user use the supported Razer devices (and nothing else) and create the virtual output devices. The supported devices include a keyboard, so with the rule installed any program running as you can read what is typed on it:
+Omapse reads `/dev/input/event*`, talks to the devices over `/dev/hidraw*`, and writes `/dev/uinput` as your own user. It needs no driver of its own and no service from another project: the kernel's standard HID drivers handle the devices. `bin/install` installs a udev rule, which lets the logged-in user use the supported Razer devices (and nothing else) and create the virtual output devices. The supported devices include a keyboard, so with the rule installed any program running as you can read what is typed on it. To install the rule by hand:
 
 ```bash
 sudo install -m 0644 share/70-omapse.rules /etc/udev/rules.d/70-omapse.rules
@@ -101,12 +120,9 @@ A Mouse Dock Pro shows up under its own USB id whatever mouse it carries, so Oma
 
 ## Build & Test
 
-Building needs CMake, a C++17 compiler, and Qt 6 (`qt6-base` and `qt6-declarative`; `qt6-svg` draws the icon at run time). Omarchy already has all of them.
-
 ```bash
 ./bin/build
 ./bin/test -V
-cmake --install build --prefix ~/.local
 ```
 
 Config is saved atomically to `~/.config/omapse/config.json`.

@@ -1,0 +1,50 @@
+#!/bin/bash
+set -euo pipefail
+
+# ビルドして~/.localへ入れ、udevルールを入れ、動いているデーモンを新しい版で起動し直す。
+# 何度実行してもよい。済んでいることは飛ばす。
+root="$(cd "$(dirname "$0")/.." && pwd)"
+prefix="$HOME/.local"
+binary="$prefix/bin/omapse"
+
+"$root/bin/build"
+
+# 入れ替える前のバイナリで動いているデーモン。入れ替えた後では、実行ファイルの名前で見分けられなくなる。
+daemons=()
+for pid in $(pgrep -u "$(id -u)" -f 'omapse daemon$' || true); do
+    if [[ "$(readlink "/proc/$pid/exe")" == "$binary" ]]; then
+        daemons+=("$pid")
+    fi
+done
+
+cmake --install "$root/build" --prefix "$prefix" >/dev/null
+echo "Installed Omapse to $prefix."
+
+rules=/etc/udev/rules.d/70-omapse.rules
+if ! cmp -s "$root/share/70-omapse.rules" "$rules"; then
+    echo "Installing the udev rule to $rules, which needs sudo."
+    sudo install -m 0644 "$root/share/70-omapse.rules" "$rules"
+    sudo udevadm control --reload-rules
+    sudo udevadm trigger
+fi
+
+if ((${#daemons[@]})); then
+    kill "${daemons[@]}"
+    for pid in "${daemons[@]}"; do
+        if ! timeout 5 tail --pid="$pid" -f /dev/null; then
+            echo "The running daemon (pid $pid) did not stop, so the new version is not running yet." >&2
+            exit 1
+        fi
+    done
+    # 端末を閉じても残るように、端末から切り離して起動する。
+    setsid "$binary" daemon >/dev/null 2>&1 </dev/null &
+    echo "Restarted the daemon with the new version."
+else
+    echo "The daemon is not running. Open Omapse and press Start to launch it."
+fi
+
+autostart="${XDG_CONFIG_HOME:-$HOME/.config}/hypr/autostart.lua"
+if ! grep -qs 'omapse daemon' "$autostart"; then
+    echo "To have the remapper from login, add this line to $autostart:"
+    echo '  o.launch_on_start("omapse daemon")'
+fi
