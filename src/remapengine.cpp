@@ -104,9 +104,7 @@ QString RemapEngine::stickSector() const {
     const int64_t ay = y < 0 ? -y : y;
     const QString horizontal = x < 0 ? "dpad_left" : "dpad_right";
     const QString vertical = y < 0 ? "dpad_up" : "dpad_down";
-    if (m_profile.stickMode != "8way")
-        return ax > ay ? horizontal : vertical;
-    // 8方向は45度ずつに分ける。tan(22.5度)は約0.4142。
+    // 4方向でも8方向でも、45度ずつ8つに分ける。tan(22.5度)は約0.4142。
     if (ay * 10000 < ax * 4142)
         return horizontal;
     if (ax * 10000 < ay * 4142)
@@ -118,9 +116,9 @@ QList<uint16_t> RemapEngine::stickCodesFor(const QString &sector) const {
     if (sector.isEmpty())
         return {};
     const bool diagonal = sector.count('_') == 2;
-    if (!diagonal || m_profile.bindings.contains(sector))
+    if (!diagonal || (m_profile.stickMode == "8way" && m_profile.bindings.contains(sector)))
         return resolveControlCodes(sector);
-    // 割り当てのない斜めは、隣り合う上下左右2つの割り当てを使う。
+    // 4方向の斜めと、8方向で割り当てのない斜めは、隣り合う上下左右2つの割り当てを使う。
     QList<uint16_t> codes;
     appendUnique(codes, resolveControlCodes(sector.startsWith("dpad_up") ? "dpad_up" : "dpad_down"));
     appendUnique(codes, resolveControlCodes(sector.endsWith("_left") ? "dpad_left" : "dpad_right"));

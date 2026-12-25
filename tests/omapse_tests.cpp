@@ -591,6 +591,20 @@ private slots:
         QVERIFY(sector.isEmpty());
         QCOMPARE(center[0], (OutputEvent{EV_KEY, KEY_UP, 0}));
 
+        // 4方向でも、斜めに倒すと上下と左右の両方を出す。8方向のときに付けた斜めの割り当ては使わない。
+        p4.bindings.insert("dpad_up_left", {ActionKind::KeyCombo, {}, "KEY_F15"});
+        engine.setProfile(p4);
+        engine.processStickAxis(ABS_Y, -30000);
+        const auto diag4 = engine.processStickAxis(ABS_X, -30000, &sector);
+        QCOMPARE(sector, QString("dpad_up_left"));
+        QCOMPARE(diag4.size(), 2);
+        QCOMPARE(diag4[0], (OutputEvent{EV_KEY, KEY_LEFT, 1}));
+        // 縦を戻すと左だけになる: 上を離す。
+        const auto left4 = engine.processStickAxis(ABS_Y, 0, &sector);
+        QCOMPARE(sector, QString("dpad_left"));
+        QCOMPARE(left4[0], (OutputEvent{EV_KEY, KEY_UP, 0}));
+        engine.processStickAxis(ABS_X, 0);
+
         // 8方向: 割り当てのある斜めはそれだけを出し、上下左右へ戻るときも押し残しがない。
         Profile p8;
         p8.id = "eight";
@@ -1362,6 +1376,14 @@ private slots:
         QCOMPARE(backend.activeStickMode(), QString("4way"));
         QCOMPARE(backend.controls().size(), 35);
 
+        // 4方向のスティックを斜めに倒している間は、図にない斜めの代わりに、上と左の2つを強調する。
+        QVERIFY(item(root, "deviceCanvas"));
+        item(root, "deviceCanvas")->setProperty("activeControlId", "dpad_up_left");
+        QVERIFY(item(root, "ctrl_dpad_up")->property("isPressed").toBool());
+        QVERIFY(item(root, "ctrl_dpad_left")->property("isPressed").toBool());
+        QVERIFY(!item(root, "ctrl_dpad_down")->property("isPressed").toBool());
+        item(root, "deviceCanvas")->setProperty("activeControlId", "");
+
         // Mでスティックのモードを順に切り替える: 4方向 -> 8方向 -> アナログ -> 4方向。
         QTest::keyClick(window, Qt::Key_M);
         QCOMPARE(backend.activeStickMode(), QString("8way"));
@@ -1379,6 +1401,11 @@ private slots:
         QVERIFY(item(root, "stickMode_8way"));
         click(window, item(root, "stickMode_8way"));
         QCOMPARE(backend.activeStickMode(), QString("8way"));
+        // 8方向では、斜めのコントロールだけを強調する。
+        item(root, "deviceCanvas")->setProperty("activeControlId", "dpad_up_left");
+        QVERIFY(item(root, "ctrl_dpad_up_left")->property("isPressed").toBool());
+        QVERIFY(!item(root, "ctrl_dpad_up")->property("isPressed").toBool());
+        item(root, "deviceCanvas")->setProperty("activeControlId", "");
         // スティックの向きも図の右上で選ぶ。
         QVERIFY(!backend.activeStickRotated());
         click(window, item(root, "stickDirection_rotated"));

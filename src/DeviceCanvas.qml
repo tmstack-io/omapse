@@ -18,6 +18,16 @@ Item {
 
     signal controlSelected(string controlId)
 
+    // 押している最中のコントロール。4方向のスティックを斜めに倒している間は、図にない斜めの代わりに、
+    // その上下と左右の2つ。
+    readonly property var pressedIds: {
+        const id = root.activeControlId
+        const parts = id.split("_")
+        if (parts.length !== 3 || parts[0] !== "dpad" || root.controlsModel.some(c => c.id === id))
+            return [id]
+        return ["dpad_" + parts[1], "dpad_" + parts[2]]
+    }
+
     readonly property color line: Qt.tint(theme.background, theme.light ? "#30000000" : "#30ffffff")
     readonly property color bodyFill: Qt.tint(theme.background, theme.light ? "#0a000000" : "#10ffffff")
     readonly property color keyFill: Qt.tint(theme.background, theme.light ? "#16000000" : "#22ffffff")
@@ -148,7 +158,7 @@ Item {
 
                 readonly property bool isAnalog: modelData.group === "analog"
                 readonly property bool isSelected: root.selectedControlId === modelData.id
-                readonly property bool isPressed: root.activeControlId === modelData.id
+                readonly property bool isPressed: root.pressedIds.includes(modelData.id)
                 readonly property bool isRemapped: modelData.remapped === true
                 readonly property bool isDisabled: modelData.kind === "disabled"
                 // 塗りの上に載る文字の色。押している間は地と文字を反転させる。
