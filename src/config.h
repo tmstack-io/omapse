@@ -1,5 +1,7 @@
 #pragma once
 
+#include "keylayout.h"
+
 #include <QJsonObject>
 #include <QList>
 #include <QMap>
@@ -22,7 +24,8 @@ struct BindingAction {
     bool operator==(const BindingAction &other) const {
         return kind == other.kind && modifiers == other.modifiers && key == other.key;
     }
-    QString displayText() const;
+    /// 図に出す割り当ての表示。キーの名前はlabelsの配列に合わせる。
+    QString displayText(const KeyLabels &labels) const;
     QJsonObject toJson() const;
     static BindingAction fromJson(const QJsonObject &obj);
 };

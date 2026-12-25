@@ -10,6 +10,8 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 find_package(Qt6 REQUIRED COMPONENTS Concurrent Core Gui Network Qml Quick QuickControls2 DBus Test)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
 
 # main.cpp以外のすべて。アプリとテストで共有するので、各ソースのコンパイルは
 # 1回で済み、src/にファイルを足してもここを書き換えなくてよい。
@@ -18,7 +20,8 @@ list(REMOVE_ITEM omapse_sources ${CMAKE_SOURCE_DIR}/src/main.cpp)
 add_library(omapse_core STATIC ${omapse_sources})
 target_include_directories(omapse_core PUBLIC src)
 target_link_libraries(omapse_core PUBLIC
-  Qt6::Concurrent Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus)
+  Qt6::Concurrent Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus
+  PkgConfig::XKBCOMMON)
 target_compile_options(omapse_core PUBLIC -Wall -Wextra)
 
 add_executable(omapse src/main.cpp src/resources.qrc)

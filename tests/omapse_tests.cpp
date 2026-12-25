@@ -73,9 +73,10 @@ void type(QQuickWindow *window, const QByteArray &text) {
 
 QString fakeHyprctl(const QString &directory) {
     const QString command = directory + "/hyprctl";
-    // 開いているウィンドウの問い合わせにはclients.jsonを、ほかにはresponse.jsonを返す。
+    // 開いているウィンドウの問い合わせにはclients.jsonを、機器の問い合わせにはdevices.jsonを、ほかにはresponse.jsonを返す。
     write(command, "#!/bin/bash\necho >> '" + directory.toUtf8() + "/calls'\nif [[ \" $* \" == *' clients '* ]]; then cat '"
-                       + directory.toUtf8() + "/clients.json'; else cat '" + directory.toUtf8()
+                       + directory.toUtf8() + "/clients.json'; elif [[ \" $* \" == *' devices '* ]]; then cat '"
+                       + directory.toUtf8() + "/devices.json' 2>/dev/null; else cat '" + directory.toUtf8()
                        + "/response.json'; fi\n");
     QFile::setPermissions(command, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
     return command;
@@ -450,7 +451,7 @@ private slots:
         QCOMPARE(reloaded->analogStick, QString("right"));
         QVERIFY(reloaded->stickRotated);
         QVERIFY(!loaded.devices["tartarus-v2-pro"].defaultProfile()->stickRotated);
-        QCOMPARE(reloaded->bindings["k01"].displayText(), QString("Ctrl+Shift+T"));
+        QCOMPARE(reloaded->bindings["k01"].displayText(KeyLabels()), QString("Ctrl+Shift+T"));
         QCOMPARE(reloaded->bindings["k02"].kind, ActionKind::Disabled);
         QVERIFY(reloaded->matchesWindow("steam_app_730"));
         QVERIFY(reloaded->matchesWindow("CS2"));
@@ -986,6 +987,126 @@ private slots:
         QVERIFY(fine.permissionOk());
     }
 
+    void keyLabelsFollowTheKeyboardLayout() {
+        using namespace omapse;
+        const auto key = [](const char *token) { return *findKeyByToken(token); };
+        bool shifted = false;
+
+        // US配列: 記号は刻印どおり。Shiftで出る記号は別に持ち、大文字は持たない。
+        const KeyLabels us{KeyboardLayout()};
+        QCOMPARE(us.label(key("KEY_EQUAL")), QString("="));
+        QCOMPARE(us.label(key("KEY_A")), QString("A"));
+        QCOMPARE(us.shiftedLabel(key("KEY_1")), QString("!"));
+        QCOMPARE(us.shiftedLabel(key("KEY_A")), QString());
+        QCOMPARE(us.label(key("KEY_KP1")), QString("Num 1"));
+        QCOMPARE(us.tokenForCharacter(U'!', true, &shifted)->token, QString("KEY_1"));
+        QVERIFY(shifted);
+        QCOMPARE(us.tokenForCharacter(U'A', true, &shifted)->token, QString("KEY_A"));
+        QVERIFY(!shifted);
+        QCOMPARE(us.formatKeyCombo({"Shift", "Ctrl"}, "KEY_EQUAL"), QString("Ctrl+Shift+="));
+
+        // 日本語配列: 同じキーが別の文字を出す。同じ文字を出す2つのキーは、US配列での名前で見分ける。
+        KeyboardLayout japanese;
+        japanese.layout = "jp";
+        const KeyLabels jp(japanese);
+        QCOMPARE(jp.label(key("KEY_EQUAL")), QString("^"));
+        QCOMPARE(jp.label(key("KEY_LEFTBRACE")), QString("@"));
+        QCOMPARE(jp.label(key("KEY_RIGHTBRACE")), QString("["));
+        QCOMPARE(jp.label(key("KEY_APOSTROPHE")), QString(":"));
+        QCOMPARE(jp.label(key("KEY_GRAVE")), QString("Zenkaku Hankaku"));
+        QCOMPARE(jp.label(key("KEY_YEN")), QString("\\ (Yen)"));
+        QCOMPARE(jp.label(key("KEY_RO")), QString("\\ (Ro)"));
+        QCOMPARE(jp.shiftedLabel(key("KEY_RO")), QString("_"));
+        QCOMPARE(jp.shiftedLabel(key("KEY_2")), QString("\""));
+        QCOMPARE(jp.tokenForCharacter(U'^', false, &shifted)->token, QString("KEY_EQUAL"));
+        QVERIFY(!shifted);
+        QCOMPARE(jp.tokenForCharacter(U'[', false, &shifted)->token, QString("KEY_RIGHTBRACE"));
+        QCOMPARE(jp.tokenForCharacter(U'=', false, &shifted)->token, QString("KEY_MINUS"));
+        QVERIFY(shifted);
+        QCOMPARE(jp.formatKeyCombo({"Ctrl"}, "KEY_EQUAL"), QString("Ctrl+^"));
+        // 同じ文字をShiftで出すキーが2つあれば、先のキーだけに持たせる。
+        QCOMPARE(jp.shiftedLabel(key("KEY_0")), QString("~"));
+        QCOMPARE(jp.shiftedLabel(key("KEY_EQUAL")), QString());
+
+        // 複数の配列を並べているときは、今使っている番号の配列。
+        KeyboardLayout second;
+        second.layout = "us,jp";
+        second.index = 1;
+        QCOMPARE(KeyLabels(second).label(key("KEY_EQUAL")), QString("^"));
+
+        // 組み立てられない配列では、US配列での名前のまま。
+        KeyboardLayout unknown;
+        unknown.layout = "no-such-layout";
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression("Could not build the keyboard layout"));
+        const KeyLabels fallback(unknown);
+        QCOMPARE(fallback.label(key("KEY_EQUAL")), QString("="));
+        QCOMPARE(fallback.shiftedLabel(key("KEY_1")), QString());
+        QVERIFY(!fallback.tokenForCharacter(U'=', false, &shifted));
+    }
+
+    void backendNamesAndRecordsKeysByTheKeyboardLayout() {
+        QTemporaryDir dir, hypr;
+        const QString cmd = fakeHyprctl(hypr.path());
+        QVERIFY(write(hypr.filePath("response.json"), "{}"));
+        // 最後に使ったキーボードの配列を使う。
+        QVERIFY(write(hypr.filePath("devices.json"),
+                      R"({"keyboards":[{"name":"a","layout":"us","variant":"","options":"","active_layout_index":0,"main":false},
+                                       {"name":"b","layout":"jp","variant":"","options":"","active_layout_index":0,"main":true}]})"));
+        QLocalServer server;
+        QVERIFY(server.listen(hypr.filePath("events.sock")));
+        Backend backend(dir.filePath("config.json"), Backend::Mode::Detached, nullptr, cmd, server.fullServerName());
+        QTRY_VERIFY(server.hasPendingConnections());
+        QLocalSocket *hyprland = server.nextPendingConnection();
+
+        // 一覧の行。tokenとshiftで探す。
+        const auto option = [&](const QString &token, bool shift) {
+            for (const QVariant &row : backend.keyOptions()) {
+                if (row.toMap().value("token").toString() == token && row.toMap().value("shift").toBool() == shift)
+                    return row.toMap();
+            }
+            return QVariantMap();
+        };
+        QTRY_COMPARE(option("KEY_EQUAL", false).value("label").toString(), QString("^"));
+        QCOMPARE(option("KEY_1", true).value("label").toString(), QString("!"));
+        QVERIFY(option("KEY_1", false).value("shiftPair").toBool());
+        QVERIFY(!option("KEY_A", false).value("shiftPair").toBool());
+        QVERIFY(option("KEY_A", true).isEmpty());
+        QCOMPARE(option("KEY_KP1", false).value("label").toString(), QString("Num 1"));
+        QCOMPARE(option("KEY_SCROLLLOCK", false).value("label").toString(), QString("Scroll Lock"));
+
+        // 押して出た文字から、その文字を出すキーを割り当てる。
+        backend.selectControl("k01");
+        const auto binding = [&] {
+            const QVariantMap control = backend.selectedControl();
+            return control.value("modifiers").toStringList().join("+") + ":" + control.value("key").toString() + ":"
+                   + control.value("bindingText").toString();
+        };
+        QVERIFY(backend.captureQtKey(Qt::Key_AsciiCircum, Qt::NoModifier));
+        QCOMPARE(binding(), QString(":KEY_EQUAL:^"));
+        QVERIFY(backend.captureQtKey(Qt::Key_BracketLeft, Qt::ControlModifier));
+        QCOMPARE(binding(), QString("Ctrl:KEY_RIGHTBRACE:Ctrl+["));
+        QVERIFY(backend.captureQtKey(Qt::Key_Exclam, Qt::ShiftModifier));
+        QCOMPARE(binding(), QString("Shift:KEY_1:Shift+1"));
+        QVERIFY(backend.captureQtKey(Qt::Key_T, Qt::ShiftModifier));
+        QCOMPARE(binding(), QString("Shift:KEY_T:Shift+T"));
+        // テンキーは、同じ文字のキーと区別する。文字を出さないキーは今までどおり。
+        QVERIFY(backend.captureQtKey(Qt::Key_1, Qt::KeypadModifier));
+        QCOMPARE(binding(), QString(":KEY_KP1:Num 1"));
+        QVERIFY(backend.captureQtKey(Qt::Key_Enter, Qt::KeypadModifier));
+        QCOMPARE(binding(), QString(":KEY_KPENTER:Num Enter"));
+        QVERIFY(backend.captureQtKey(Qt::Key_F5, Qt::NoModifier));
+        QCOMPARE(binding(), QString(":KEY_F5:F5"));
+        QVERIFY(backend.captureQtKey(Qt::Key_AsciiCircum, Qt::NoModifier));
+
+        // 配列が変わった知らせで問い合わせ直す。割り当てのキーは同じで、表示だけが変わる。
+        QVERIFY(write(hypr.filePath("devices.json"),
+                      R"({"keyboards":[{"name":"b","layout":"us","variant":"","options":"","active_layout_index":0,"main":true}]})"));
+        hyprland->write("activelayout>>b,English (US)\n");
+        hyprland->flush();
+        QTRY_COMPARE(option("KEY_EQUAL", false).value("label").toString(), QString("="));
+        QCOMPARE(binding(), QString(":KEY_EQUAL:="));
+    }
+
     void backendAutoSwitchesProfileOnHyprlandWindowEvent() {
         QTemporaryDir dir, hypr;
         const QString cmd = fakeHyprctl(hypr.path());
@@ -1515,6 +1636,34 @@ private slots:
         QCOMPARE(bindingValue->property("text").toString(), QString("M"));
         // モードはプロファイルごとなので、新しいプロファイルは4方向のまま。
         QCOMPARE(backend.activeStickMode(), QString("4way"));
+
+        // Shiftを押しながら出した記号は、Shift付きの割り当てになり、一覧ではその記号の行が選ばれる。
+        auto *keyCombo = item(root, "keyCombo");
+        QVERIFY(keyCombo);
+        QTest::keyClick(window, Qt::Key_R);
+        QTRY_VERIFY(editor->property("capturing").toBool());
+        QTest::keyClick(window, Qt::Key_Exclam, Qt::ShiftModifier);
+        QTRY_VERIFY(!editor->property("capturing").toBool());
+        QCOMPARE(bindingValue->property("text").toString(), QString("Shift+1"));
+        QCOMPARE(keyCombo->property("currentText").toString(), QString("!"));
+        // 一覧で同じキーのShiftなしの行を選ぶとShiftが外れ、記号の行を選ぶとShiftが付く。
+        const auto pickKey = [&](const QString &label) {
+            const QVariantList options = backend.keyOptions();
+            for (int i = 0; i < options.size(); ++i) {
+                if (options[i].toMap().value("label").toString() == label)
+                    return QMetaObject::invokeMethod(keyCombo, "activated", Q_ARG(int, i));
+            }
+            return false;
+        };
+        QVERIFY(pickKey("1"));
+        QCOMPARE(bindingValue->property("text").toString(), QString("1"));
+        QVERIFY(pickKey("@"));
+        QCOMPARE(bindingValue->property("text").toString(), QString("Shift+2"));
+        QCOMPARE(keyCombo->property("currentText").toString(), QString("@"));
+        // Shiftで変わらないキーの行は、修飾キーをそのままにする。
+        QVERIFY(pickKey("F5"));
+        QCOMPARE(bindingValue->property("text").toString(), QString("Shift+F5"));
+        QVERIFY(pickKey("M"));
 
         // 右列の切り替えで無効にし、標準へ戻す。
         click(window, item(root, "mode_disabled"));

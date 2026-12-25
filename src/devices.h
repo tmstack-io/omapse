@@ -87,6 +87,7 @@ struct KeyToken {
     QString label;    // 画面に出す名前。例: "C"、"Mouse Middle"
     uint32_t evdevCode = 0; // evdevのコード。DPIを切り替える動作はkCodeDpi…
     int qtKey = 0;
+    bool character = false; // 文字を出すキー。出る文字はキーボードの配列で決まり、labelはUS配列での文字
 };
 
 const QList<DeviceSpec> &supportedDevices();
@@ -100,9 +101,10 @@ const ControlSpec *findControlByEvdevCode(const DeviceSpec &spec, const QString 
 const QList<KeyToken> &knownKeyTokens();
 const KeyToken *findKeyByToken(const QString &token);
 const KeyToken *findKeyByQtKey(int qtKey);
+/// テンキーのキー。qtKeyは、Qt::KeypadModifierと一緒に届いたQtのキー。なければnullptr。
+const KeyToken *findKeypadKeyByQtKey(int qtKey);
 /// evdevのコードからキーを探す。一覧になければnullptr。
 const KeyToken *findKeyByEvdevCode(uint32_t evdevCode);
 uint32_t modifierTokenToEvdev(const QString &modifier);
-QString formatKeyCombo(const QStringList &modifiers, const QString &keyToken);
 
 } // namespace omapse

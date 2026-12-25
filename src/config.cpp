@@ -35,11 +35,11 @@ ActionKind actionKindFromString(const QString &value) {
     return ActionKind::Default;
 }
 
-QString BindingAction::displayText() const {
+QString BindingAction::displayText(const KeyLabels &labels) const {
     if (kind == ActionKind::Disabled)
         return "Disabled";
     if (kind == ActionKind::KeyCombo) {
-        const QString formatted = formatKeyCombo(modifiers, key);
+        const QString formatted = labels.formatKeyCombo(modifiers, key);
         return formatted.isEmpty() ? "Unassigned" : formatted;
     }
     return {};

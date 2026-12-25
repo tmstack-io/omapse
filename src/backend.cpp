@@ -73,6 +73,13 @@ Backend::Backend(const QString &configPath, Mode mode, QObject *parent, const QS
                 emit windowChanged();
             });
     connect(&m_hyprland, &HyprlandWatcher::connectionChanged, this, &Backend::windowChanged);
+    connect(&m_hyprland, &HyprlandWatcher::keyboardLayoutReceived, this, [this](const KeyboardLayout &layout) {
+        if (layout == m_keyboardLayout)
+            return;
+        m_keyboardLayout = layout;
+        m_keyLabels = KeyLabels(layout);
+        emit stateChanged();
+    });
     connect(&m_hyprland, &HyprlandWatcher::clientsReceived, this,
             [this](const QList<QPair<QString, QString>> &clients) {
                 // 連動アプリの候補なので、同じアプリのウィンドウは1つにまとめ、Omapse自身は出さない。
@@ -386,7 +393,7 @@ QVariantList Backend::controls() const {
             (prof && prof->analogStick == "right") ? tr("Right Stick") : tr("Left Stick");
         row.insert("bindingText", ctrl.group == "analog"
                                       ? analogLabel
-                                      : (action.kind == ActionKind::Default ? ctrl.defaultLabel : action.displayText()));
+                                      : (action.kind == ActionKind::Default ? ctrl.defaultLabel : action.displayText(m_keyLabels)));
         row.insert("modifiers", action.modifiers);
         row.insert("key", action.key);
         out.append(row);
@@ -413,7 +420,8 @@ QVariantMap Backend::selectedControl() const {
     map.insert("kind", actionKindToString(action.kind));
     map.insert("modifiers", action.modifiers);
     map.insert("key", action.key);
-    map.insert("bindingText", action.kind == ActionKind::Default ? ctrl->defaultLabel : action.displayText());
+    map.insert("bindingText",
+               action.kind == ActionKind::Default ? ctrl->defaultLabel : action.displayText(m_keyLabels));
     // Fnを押している間に出るキー。組み合わせを持たない入力では空。
     const KeyToken *fnKey = ctrl->fnOutput != 0 ? findKeyByEvdevCode(ctrl->fnOutput) : nullptr;
     map.insert("fnLabel", fnKey ? fnKey->label : QString());
@@ -422,15 +430,30 @@ QVariantMap Backend::selectedControl() const {
 
 QVariantList Backend::keyOptions() const {
     QVariantList out;
+    QVariantList shiftedRows;
     const bool hasDpi = dpiMax() > 0;
     for (const auto &tok : knownKeyTokens()) {
         // DPIを切り替える動作は、切り替えられる機器でだけ選べる。
         if (tok.evdevCode > 0xFFFF && !hasDpi)
             continue;
+        // 文字を出すキーの並びが終わったら、Shiftを押しながら出る文字を続ける。
+        if (!tok.character && !shiftedRows.isEmpty()) {
+            out.append(shiftedRows);
+            shiftedRows.clear();
+        }
+        const QString shifted = m_keyLabels.shiftedLabel(tok);
         QVariantMap row;
         row.insert("token", tok.token);
-        row.insert("label", tok.label);
+        row.insert("label", m_keyLabels.label(tok));
+        // shiftはShiftを押しながら出る文字の行。shiftPairは、同じキーにShiftありとなしの両方の行があること。
+        row.insert("shift", false);
+        row.insert("shiftPair", !shifted.isEmpty());
         out.append(row);
+        if (!shifted.isEmpty()) {
+            row.insert("label", shifted);
+            row.insert("shift", true);
+            shiftedRows.append(row);
+        }
     }
     return out;
 }
@@ -877,13 +900,19 @@ bool Backend::captureQtKey(int qtKey, int qtModifiers) {
         || qtKey == Qt::Key_Super_L || qtKey == Qt::Key_Super_R || qtKey == Qt::Key_AltGr) {
         return false;
     }
-    const auto *tok = findKeyByQtKey(qtKey);
+    // テンキーは、同じ文字を出すキーと区別する。文字のキーは、押して出た文字から、今の配列でその文字を出すキーを探す。
+    bool needsShift = false;
+    const KeyToken *tok = (qtModifiers & Qt::KeypadModifier) ? findKeypadKeyByQtKey(qtKey) : nullptr;
+    if (!tok && qtKey < Qt::Key_Escape)
+        tok = m_keyLabels.tokenForCharacter(char32_t(qtKey), qtModifiers & Qt::ShiftModifier, &needsShift);
+    if (!tok)
+        tok = findKeyByQtKey(qtKey);
     if (!tok)
         return false;
     QStringList mods;
     if (qtModifiers & Qt::ControlModifier)
         mods << "Ctrl";
-    if (qtModifiers & Qt::ShiftModifier)
+    if ((qtModifiers & Qt::ShiftModifier) || needsShift)
         mods << "Shift";
     if (qtModifiers & Qt::AltModifier)
         mods << "Alt";

@@ -25,6 +25,7 @@ These are the connections that were tested: the Tartarus and the BlackWidow by c
 
 - Visual click-to-bind device layouts following your live Omarchy theme (light/dark, palette, and Hyprland corner radius) and display language (`en`, `ja`, `da`)
 - Key & shortcut remapping with live shortcut capture, modifier toggles, mouse buttons, media keys, and per-button disable
+- Keys are named by what they type on your keyboard layout, which Omapse reads from Hyprland: on a Japanese layout the key right of `-` is listed as `^`, on a US layout as `=`. The list also has the characters typed with `Shift` (picking `!` binds `Shift`+`1`) and the numeric keypad
 - Up to five DPI stages per mouse profile, switched from the window or by any button bound to Next DPI, DPI +, or DPI −
 - Per-device profiles with event-driven **Hyprland active-window auto-switching** (via Hyprland's IPC event socket). Each profile lists the apps that switch to it, picked from the apps that are open or entered as a window class (`*` matches any text)
 - A tab for each device that is connected or has settings of its own; the other supported devices are under **Other devices**
@@ -37,7 +38,7 @@ These are the connections that were tested: the Tartarus and the BlackWidow by c
 
 ## Install
 
-Omapse is installed from its source. Building needs CMake, a C++17 compiler, and Qt 6 (`qt6-base` and `qt6-declarative`; `qt6-svg` draws the icon at run time). Omarchy already has all of them.
+Omapse is installed from its source. Building needs CMake, a C++17 compiler, Qt 6 (`qt6-base` and `qt6-declarative`; `qt6-svg` draws the icon at run time), and `libxkbcommon`. Omarchy already has all of them.
 
 ```bash
 git clone https://github.com/tmstack-io/omapse.git

@@ -25,7 +25,8 @@ HyprlandWatcher::HyprlandWatcher(QObject *parent, const QString &hyprctl, const 
     connect(&m_query, &QProcess::errorOccurred, this, [this] { m_queryTimeout.stop(); });
     connect(&m_query, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
         m_queryTimeout.stop();
-        if (code == 0 && status == QProcess::NormalExit) {
+        // 問い合わせの最中に届いた通知のほうが新しいので、そのときは結果を使わない。
+        if (code == 0 && status == QProcess::NormalExit && !m_queryStale) {
             const QJsonObject obj = QJsonDocument::fromJson(m_query.readAllStandardOutput()).object();
             const QString cls = obj.value("class").toString();
             const QString title = obj.value("title").toString();
@@ -66,6 +67,37 @@ HyprlandWatcher::HyprlandWatcher(QObject *parent, const QString &hyprctl, const 
         emit clientsReceived(clients);
     });
 
+    m_layoutTimeout.setSingleShot(true);
+    m_layoutTimeout.setInterval(500);
+    connect(&m_layoutTimeout, &QTimer::timeout, &m_layoutQuery, &QProcess::kill);
+    connect(&m_layoutQuery, &QProcess::errorOccurred, this, [this] { m_layoutTimeout.stop(); });
+    connect(&m_layoutQuery, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
+        m_layoutTimeout.stop();
+        if (code == 0 && status == QProcess::NormalExit) {
+            const QJsonArray keyboards =
+                QJsonDocument::fromJson(m_layoutQuery.readAllStandardOutput()).object().value("keyboards").toArray();
+            QJsonObject keyboard = keyboards.isEmpty() ? QJsonObject() : keyboards.first().toObject();
+            for (const auto &value : keyboards) {
+                if (value.toObject().value("main").toBool())
+                    keyboard = value.toObject();
+            }
+            if (!keyboard.isEmpty()) {
+                omapse::KeyboardLayout layout;
+                layout.rules = keyboard.value("rules").toString();
+                layout.model = keyboard.value("model").toString();
+                layout.layout = keyboard.value("layout").toString();
+                layout.variant = keyboard.value("variant").toString();
+                layout.options = keyboard.value("options").toString();
+                layout.index = keyboard.value("active_layout_index").toInt();
+                emit keyboardLayoutReceived(layout);
+            }
+        }
+        if (m_layoutQueryAgain) {
+            m_layoutQueryAgain = false;
+            queryKeyboardLayout();
+        }
+    });
+
     connect(&m_socket, &QLocalSocket::readyRead, this, [this] {
         while (m_socket.canReadLine())
             handleEventLine(m_socket.readLine());
@@ -77,6 +109,7 @@ HyprlandWatcher::HyprlandWatcher(QObject *parent, const QString &hyprctl, const 
             emit connectionChanged();
         }
         refreshActiveWindow();
+        queryKeyboardLayout();
     });
     connect(&m_socket, &QLocalSocket::disconnected, this, [this] {
         if (m_connected) {
@@ -106,13 +139,15 @@ HyprlandWatcher::HyprlandWatcher(QObject *parent, const QString &hyprctl, const 
     if (!m_eventSocket.isEmpty())
         m_socket.connectToServer(m_eventSocket, QIODevice::ReadOnly);
     refreshActiveWindow();
+    queryKeyboardLayout();
 }
 
 HyprlandWatcher::~HyprlandWatcher() {
     m_socket.disconnect();
     m_query.disconnect();
     m_clientsQuery.disconnect();
-    for (QProcess *process : {&m_query, &m_clientsQuery}) {
+    m_layoutQuery.disconnect();
+    for (QProcess *process : {&m_query, &m_clientsQuery, &m_layoutQuery}) {
         if (process->state() != QProcess::NotRunning) {
             process->kill();
             process->waitForFinished(1000);
@@ -132,6 +167,17 @@ void HyprlandWatcher::queryClients() {
     m_clientsTimeout.start();
 }
 
+void HyprlandWatcher::queryKeyboardLayout() {
+    if (m_hyprctl.isEmpty())
+        return;
+    if (m_layoutQuery.state() != QProcess::NotRunning) {
+        m_layoutQueryAgain = true;
+        return;
+    }
+    m_layoutQuery.start(m_hyprctl, {"-j", "devices"});
+    m_layoutTimeout.start();
+}
+
 void HyprlandWatcher::refreshActiveWindow() {
     if (m_hyprctl.isEmpty())
         return;
@@ -139,11 +185,17 @@ void HyprlandWatcher::refreshActiveWindow() {
         m_queryAgain = true;
         return;
     }
+    m_queryStale = false;
     m_query.start(m_hyprctl, {"-j", "activewindow"});
     m_queryTimeout.start();
 }
 
 void HyprlandWatcher::handleEventLine(const QByteArray &line) {
+    // 配列を切り替えたときと、設定を読み直したときは、配列が変わっているかもしれない。
+    if (line.startsWith("activelayout>>") || line.startsWith("configreloaded>>")) {
+        queryKeyboardLayout();
+        return;
+    }
     if (!line.startsWith("activewindow>>"))
         return;
     QByteArray payload = line.mid(14);
@@ -154,6 +206,7 @@ void HyprlandWatcher::handleEventLine(const QByteArray &line) {
         return;
     const QString cls = QString::fromUtf8(payload.left(comma));
     const QString title = QString::fromUtf8(payload.mid(comma + 1));
+    m_queryStale = true;
     updateActiveWindow(cls, title);
 }
 

@@ -210,6 +210,8 @@ private:
     QMap<QString, QString> m_effectiveProfiles; // deviceId -> 使用中のプロファイル
     QMap<QString, QString> m_editProfiles;      // deviceId -> 編集中のプロファイル
     QVariantList m_openApps;
+    omapse::KeyboardLayout m_keyboardLayout;
+    omapse::KeyLabels m_keyLabels{m_keyboardLayout};
     QString m_configReadError;
     QString m_configSaveError;
     QString m_daemonError;

@@ -58,12 +58,19 @@ Rectangle {
         editor.setComboRequested(mods, currentKeyToken)
     }
 
+    // 一覧の中の、今の割り当ての行。Shift付きの割り当ては、Shiftを押しながら出る文字の行があればその行。
     function keyIndexForToken(tok) {
+        const shift = currentModifiers.indexOf("Shift") >= 0
+        let plain = -1
         for (let i = 0; i < keyOptions.length; ++i) {
-            if (keyOptions[i].token === tok)
+            if (keyOptions[i].token !== tok)
+                continue
+            if (keyOptions[i].shift === shift)
                 return i
+            if (!keyOptions[i].shift)
+                plain = i
         }
-        return -1
+        return plain
     }
 
     // 入力待ちを始める、またはやめる。割り当てがまだなければ、キーを選ぶ状態から始める。
@@ -315,8 +322,16 @@ Rectangle {
                         if (index < 0 || index >= editor.keyOptions.length)
                             return
                         editor.capturing = false
-                        editor.setComboRequested(editor.currentKind === "key" ? editor.currentModifiers : [],
-                                                 editor.keyOptions[index].token)
+                        const option = editor.keyOptions[index]
+                        const mods = []
+                        // Shiftありとなしの両方の行があるキーは、選んだ行がShiftの有無を決める。
+                        for (let i = 0; editor.currentKind === "key" && i < editor.currentModifiers.length; ++i) {
+                            if (!option.shiftPair || editor.currentModifiers[i] !== "Shift")
+                                mods.push(editor.currentModifiers[i])
+                        }
+                        if (option.shift)
+                            mods.push("Shift")
+                        editor.setComboRequested(mods, option.token)
                     }
                 }
             }

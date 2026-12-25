@@ -26,7 +26,7 @@ jobs:
       - name: Install the dependencies
         # ビルドとテストに要るパッケージを入れる。コンテナにはフォントがなく、文字の幅が決まらないと
         # 画面のテストで部品がウィンドウの外へ出るので、フォントも入れる。
-        run: pacman -S --noconfirm --needed base-devel cmake dbus qt6-base qt6-declarative ttf-liberation
+        run: pacman -S --noconfirm --needed base-devel cmake dbus libxkbcommon qt6-base qt6-declarative ttf-liberation
 
       - name: Set up a user and a locale like a desktop's
         # rootはどのファイルも読めるので、読めないファイルのテストには一般ユーザーが要る。ファイルのグループを変えるテスト用に2つ目のグループも作る。コンテナにはロケールがないので生成する。

@@ -454,6 +454,12 @@ const QList<KeyToken> &knownKeyTokens() {
         add("KEY_DOT", ".", KEY_DOT, Qt::Key_Period);
         add("KEY_SLASH", "/", KEY_SLASH, Qt::Key_Slash);
         add("KEY_BACKSLASH", "\\", KEY_BACKSLASH, Qt::Key_Backslash);
+        // 日本語配列にあるキー。
+        add("KEY_YEN", "Yen", KEY_YEN, 0);
+        add("KEY_RO", "Ro", KEY_RO, 0);
+        // ここまでが文字を出すキー。
+        for (auto &token : list)
+            token.character = true;
 
         const uint32_t fCodes[24] = {
             KEY_F1,  KEY_F2,  KEY_F3,  KEY_F4,  KEY_F5,  KEY_F6,  KEY_F7,  KEY_F8,
@@ -488,12 +494,31 @@ const QList<KeyToken> &knownKeyTokens() {
         add("KEY_RIGHTCTRL", "Right Ctrl", KEY_RIGHTCTRL, 0);
         add("KEY_RIGHTSHIFT", "Right Shift", KEY_RIGHTSHIFT, 0);
         add("KEY_RIGHTALT", "Right Alt", KEY_RIGHTALT, 0);
+        add("KEY_RIGHTMETA", "Right Super", KEY_RIGHTMETA, 0);
+        add("KEY_COMPOSE", "Menu", KEY_COMPOSE, Qt::Key_Menu);
         add("KEY_SYSRQ", "Print Screen", KEY_SYSRQ, Qt::Key_Print);
+        add("KEY_SCROLLLOCK", "Scroll Lock", KEY_SCROLLLOCK, Qt::Key_ScrollLock);
+        add("KEY_PAUSE", "Pause", KEY_PAUSE, Qt::Key_Pause);
         add("KEY_NUMLOCK", "Num Lock", KEY_NUMLOCK, Qt::Key_NumLock);
+        // テンキー。同じ文字のキーと区別するので、Qtのキーからは findKeypadKeyByQtKey で探す。
+        add("KEY_KP0", "Num 0", KEY_KP0, 0);
+        add("KEY_KP1", "Num 1", KEY_KP1, 0);
+        add("KEY_KP2", "Num 2", KEY_KP2, 0);
+        add("KEY_KP3", "Num 3", KEY_KP3, 0);
+        add("KEY_KP4", "Num 4", KEY_KP4, 0);
+        add("KEY_KP5", "Num 5", KEY_KP5, 0);
+        add("KEY_KP6", "Num 6", KEY_KP6, 0);
+        add("KEY_KP7", "Num 7", KEY_KP7, 0);
+        add("KEY_KP8", "Num 8", KEY_KP8, 0);
+        add("KEY_KP9", "Num 9", KEY_KP9, 0);
+        add("KEY_KPDOT", "Num .", KEY_KPDOT, 0);
+        add("KEY_KPENTER", "Num Enter", KEY_KPENTER, 0);
+        add("KEY_KPPLUS", "Num +", KEY_KPPLUS, 0);
+        add("KEY_KPMINUS", "Num -", KEY_KPMINUS, 0);
+        add("KEY_KPASTERISK", "Num *", KEY_KPASTERISK, 0);
+        add("KEY_KPSLASH", "Num /", KEY_KPSLASH, 0);
         add("KEY_SLEEP", "Sleep", KEY_SLEEP, Qt::Key_Sleep);
         // 日本語配列のキー。
-        add("KEY_YEN", "Yen", KEY_YEN, 0);
-        add("KEY_RO", "Ro", KEY_RO, 0);
         add("KEY_MUHENKAN", "Muhenkan", KEY_MUHENKAN, Qt::Key_Muhenkan);
         add("KEY_HENKAN", "Henkan", KEY_HENKAN, Qt::Key_Henkan);
         add("KEY_KATAKANAHIRAGANA", "Kana", KEY_KATAKANAHIRAGANA, Qt::Key_Hiragana_Katakana);
@@ -542,6 +567,28 @@ const KeyToken *findKeyByQtKey(int qtKey) {
     return nullptr;
 }
 
+const KeyToken *findKeypadKeyByQtKey(int qtKey) {
+    switch (qtKey) {
+    case Qt::Key_0: return findKeyByToken("KEY_KP0");
+    case Qt::Key_1: return findKeyByToken("KEY_KP1");
+    case Qt::Key_2: return findKeyByToken("KEY_KP2");
+    case Qt::Key_3: return findKeyByToken("KEY_KP3");
+    case Qt::Key_4: return findKeyByToken("KEY_KP4");
+    case Qt::Key_5: return findKeyByToken("KEY_KP5");
+    case Qt::Key_6: return findKeyByToken("KEY_KP6");
+    case Qt::Key_7: return findKeyByToken("KEY_KP7");
+    case Qt::Key_8: return findKeyByToken("KEY_KP8");
+    case Qt::Key_9: return findKeyByToken("KEY_KP9");
+    case Qt::Key_Period: return findKeyByToken("KEY_KPDOT");
+    case Qt::Key_Enter: return findKeyByToken("KEY_KPENTER");
+    case Qt::Key_Plus: return findKeyByToken("KEY_KPPLUS");
+    case Qt::Key_Minus: return findKeyByToken("KEY_KPMINUS");
+    case Qt::Key_Asterisk: return findKeyByToken("KEY_KPASTERISK");
+    case Qt::Key_Slash: return findKeyByToken("KEY_KPSLASH");
+    default: return nullptr;
+    }
+}
+
 const KeyToken *findKeyByEvdevCode(uint32_t evdevCode) {
     for (const auto &k : knownKeyTokens()) {
         if (k.evdevCode == evdevCode)
@@ -560,22 +607,6 @@ uint32_t modifierTokenToEvdev(const QString &modifier) {
     if (modifier == "Super")
         return KEY_LEFTMETA;
     return 0;
-}
-
-QString formatKeyCombo(const QStringList &modifiers, const QString &keyToken) {
-    QStringList parts;
-    static const QStringList kModifiers{"Ctrl", "Shift", "Alt", "Super"};
-    for (const QString &mod : kModifiers) {
-        if (modifiers.contains(mod))
-            parts << mod;
-    }
-    if (!keyToken.isEmpty()) {
-        if (const auto *tok = findKeyByToken(keyToken))
-            parts << tok->label;
-        else
-            parts << keyToken;
-    }
-    return parts.join("+");
 }
 
 } // namespace omapse
