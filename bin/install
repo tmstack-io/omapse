@@ -9,10 +9,11 @@ binary="$prefix/bin/omapse"
 
 "$root/bin/build"
 
-# 入れ替える前のバイナリで動いているデーモン。入れ替えた後では、実行ファイルの名前で見分けられなくなる。
+# このバイナリで動いているデーモン。バイナリだけを先に入れ替えてあると、リンクの末尾に" (deleted)"が付く。
 daemons=()
 for pid in $(pgrep -u "$(id -u)" -f 'omapse daemon$' || true); do
-    if [[ "$(readlink "/proc/$pid/exe")" == "$binary" ]]; then
+    exe=$(readlink "/proc/$pid/exe")
+    if [[ "${exe% (deleted)}" == "$binary" ]]; then
         daemons+=("$pid")
     fi
 done
