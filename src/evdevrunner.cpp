@@ -9,8 +9,10 @@
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QMetaObject>
+#include <QSet>
 #include <QtConcurrent>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
@@ -55,6 +57,14 @@ bool isGamepadNode(const QString &evHex) {
     bool ok = false;
     const unsigned long long evBits = evHex.toULongLong(&ok, 16);
     return ok && (evBits & (1ULL << EV_KEY)) && (evBits & (1ULL << EV_ABS)) && !(evBits & (1ULL << EV_REL));
+}
+
+// その経路に、押したままのキーやボタンがあるか。
+bool hasHeldKey(int fd) {
+    unsigned char keys[KEY_MAX / 8 + 1] = {};
+    if (::ioctl(fd, EVIOCGKEY(sizeof(keys)), keys) < 0)
+        return false;
+    return std::any_of(std::begin(keys), std::end(keys), [](unsigned char bits) { return bits != 0; });
 }
 
 // 仮想デバイスを1つ作る。productは、同じ名前を持たない2つを見分けるための番号。
@@ -659,6 +669,8 @@ void EvdevRunner::workerLoop() {
     };
 
     QList<OpenSource> sources;
+    // キーが離されるのを待っている経路。占有せずに開き、離されたことを知るためだけに見る。
+    QList<int> waitingFds;
     QMap<QString, ControlState> controls;
     QMap<QString, SavedStick> savedSticks;
     // Omapseが書き換える前のDPIのステージと、機器に最後に書いたステージ。
@@ -839,6 +851,16 @@ void EvdevRunner::workerLoop() {
             if (!sourceTargets.contains(sources[i].target))
                 dropSource(i);
         }
+        // 押したままのキーがある機器は、離されるまで占有もドライバーモードも待つ。押している最中に占有すると、
+        // 離したことがコンポジターに届かず、そのキーが押され続けていることになる。
+        for (const int fd : std::as_const(waitingFds))
+            ::close(fd);
+        waitingFds.clear();
+        const auto grabs = [](const SourceTarget &target) {
+            return target.kind == SourceKind::Evdev || target.kind == SourceKind::Stick;
+        };
+        QList<OpenSource> opened;
+        QSet<QString> held;
         for (const SourceTarget &target : std::as_const(sourceTargets)) {
             bool open = false;
             for (const auto &source : std::as_const(sources))
@@ -850,13 +872,24 @@ void EvdevRunner::workerLoop() {
                 qWarning("omapse: cannot open %s: %s", qPrintable(target.path), std::strerror(errno));
                 continue;
             }
-            const bool grab = target.kind == SourceKind::Evdev || target.kind == SourceKind::Stick;
-            if (grab && ::ioctl(fd, EVIOCGRAB, 1) < 0) {
-                qWarning("omapse: cannot grab %s: %s", qPrintable(target.path), std::strerror(errno));
-                ::close(fd);
+            opened.append({fd, target, {}, 0, {}});
+            if (grabs(target) && hasHeldKey(fd))
+                held.insert(target.deviceId);
+        }
+        for (const OpenSource &source : std::as_const(opened)) {
+            if (held.contains(source.target.deviceId)) {
+                if (grabs(source.target) && hasHeldKey(source.fd))
+                    waitingFds.append(source.fd);
+                else
+                    ::close(source.fd);
                 continue;
             }
-            sources.append({fd, target, {}, 0, {}});
+            if (grabs(source.target) && ::ioctl(source.fd, EVIOCGRAB, 1) < 0) {
+                qWarning("omapse: cannot grab %s: %s", qPrintable(source.target.path), std::strerror(errno));
+                ::close(source.fd);
+                continue;
+            }
+            sources.append(source);
         }
 
         for (auto it = controls.begin(); it != controls.end();) {
@@ -871,6 +904,8 @@ void EvdevRunner::workerLoop() {
             it = controls.erase(it);
         }
         for (const ControlTarget &target : std::as_const(controlTargets)) {
+            if (held.contains(target.deviceId))
+                continue;
             ControlState &state = controls[target.deviceId];
             if (state.applied && state.target == target)
                 continue;
@@ -995,10 +1030,13 @@ void EvdevRunner::workerLoop() {
             syncTargets();
 
         std::vector<struct pollfd> fds;
-        fds.reserve(static_cast<size_t>(sources.size() + 1));
+        const auto sourceCount = static_cast<size_t>(sources.size());
+        fds.reserve(sourceCount + static_cast<size_t>(waitingFds.size()) + 1);
         fds.push_back({m_wakeFd, POLLIN, 0});
         for (const auto &source : sources)
             fds.push_back({source.fd, POLLIN, 0});
+        for (const int fd : std::as_const(waitingFds))
+            fds.push_back({fd, POLLIN, 0});
 
         const int ready = ::poll(fds.data(), static_cast<nfds_t>(fds.size()), -1);
         if (ready < 0) {
@@ -1013,8 +1051,19 @@ void EvdevRunner::workerLoop() {
             continue;
         }
 
+        // 待っていた経路でキーが離されたか、経路が抜かれたら、経路を開き直す。届いた入力は読み捨てる。
+        for (size_t i = sourceCount + 1; i < fds.size(); ++i) {
+            if (fds[i].revents == 0)
+                continue;
+            struct input_event ie{};
+            while (::read(fds[i].fd, &ie, sizeof(ie)) == sizeof(ie)) {
+            }
+            if ((fds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) || !hasHeldKey(fds[i].fd))
+                m_targetsDirty.store(true);
+        }
+
         // 後ろから見るので、抜かれた経路を途中で外しても残りの番号はずれない。
-        for (size_t i = fds.size() - 1; i >= 1; --i) {
+        for (size_t i = sourceCount; i >= 1; --i) {
             const qsizetype index = static_cast<qsizetype>(i - 1);
             if (fds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) {
                 dropSource(index);
@@ -1041,6 +1090,8 @@ void EvdevRunner::workerLoop() {
             ::ioctl(source.fd, EVIOCGRAB, 0);
         ::close(source.fd);
     }
+    for (const int fd : std::as_const(waitingFds))
+        ::close(fd);
     for (const auto &state : std::as_const(controls))
         restoreControl(state);
     for (const int fd : {inputFd, keyboardFd}) {

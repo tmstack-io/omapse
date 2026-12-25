@@ -1520,6 +1520,17 @@ private slots:
         QVERIFY(engineButton);
         QCOMPARE(engineButton->property("text").toString(), QString("Start"));
 
+        // Spaceは開始と停止を切り替える。押し続けている間の自動リピートでは切り替えない。
+        QSignalSpy toggled(&backend, &Backend::engineChanged);
+        QTest::simulateEvent(window, true, Qt::Key_Space, Qt::NoModifier, " ", false);
+        QTRY_VERIFY(toggled.count() > 0);
+        QCoreApplication::processEvents();
+        const qsizetype afterPress = toggled.count();
+        QTest::simulateEvent(window, true, Qt::Key_Space, Qt::NoModifier, " ", true);
+        QTest::simulateEvent(window, false, Qt::Key_Space, Qt::NoModifier, " ", false);
+        QCoreApplication::processEvents();
+        QCOMPARE(toggled.count(), afterPress);
+
         // ?でショートカットの一覧を開き、Escapeで閉じる。
         auto *help = window->findChild<QObject *>("help");
         QTest::keyClick(window, '?');

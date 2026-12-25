@@ -71,7 +71,8 @@ ApplicationWindow {
 
     Shortcut { sequence: "?"; enabled: !win.typing; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
-    Shortcut { sequence: "Space"; enabled: !win.typing; onActivated: backend.toggleRemapper() }
+    // 押し続けている間に、開始と停止を繰り返さない。
+    Shortcut { sequence: "Space"; autoRepeat: false; enabled: !win.typing; onActivated: backend.toggleRemapper() }
     Shortcut { sequence: "1"; enabled: !win.typing; onActivated: backend.selectDeviceByIndex(0) }
     Shortcut { sequence: "2"; enabled: !win.typing; onActivated: backend.selectDeviceByIndex(1) }
     Shortcut { sequence: "3"; enabled: !win.typing; onActivated: backend.selectDeviceByIndex(2) }
