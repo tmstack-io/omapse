@@ -17,6 +17,7 @@
 
 #include "backend.h"
 #include "config.h"
+#include "daemonlink.h"
 #include "devicemode.h"
 #include "devices.h"
 #include "dockprobe.h"
@@ -724,7 +725,7 @@ private slots:
 
     void backendKeepsDpiStagesPerProfile() {
         QTemporaryDir dir;
-        Backend backend(dir.filePath("config.json"), false);
+        Backend backend(dir.filePath("config.json"), Backend::Mode::Detached);
         // キーパッドとキーボードにはDPIがなく、切り替えの動作も選べない。
         QCOMPARE(backend.dpiMax(), 0);
         auto hasOption = [&](const QString &token) {
@@ -949,11 +950,11 @@ private slots:
     void backendReportsAnUnreadableConfig() {
         QTemporaryDir dir;
         QVERIFY(write(dir.filePath("config.json"), "{ not json"));
-        Backend broken(dir.filePath("config.json"), false);
+        Backend broken(dir.filePath("config.json"), Backend::Mode::Detached);
         QCOMPARE(broken.problems().size(), 1);
         QVERIFY(broken.problems().first().startsWith("Could not read config: "));
 
-        Backend fine(dir.filePath("missing.json"), false);
+        Backend fine(dir.filePath("missing.json"), Backend::Mode::Detached);
         QVERIFY(fine.problems().isEmpty());
         QVERIFY(fine.permissionOk());
     }
@@ -965,7 +966,7 @@ private slots:
         QLocalServer server;
         QVERIFY(server.listen(hypr.filePath("events.sock")));
 
-        Backend backend(dir.filePath("config.json"), false, nullptr, cmd, server.fullServerName());
+        Backend backend(dir.filePath("config.json"), Backend::Mode::Detached, nullptr, cmd, server.fullServerName());
         QTRY_VERIFY(server.hasPendingConnections());
         QLocalSocket *client = server.nextPendingConnection();
         QTRY_COMPARE(backend.activeWindowClass(), QString("foot"));
@@ -1016,6 +1017,150 @@ private slots:
         QCOMPARE(backend.inUseProfileId(), QString("default"));
         QCOMPARE(backend.editProfileId(), QString("default"));
         QVERIFY(!backend.deleteProfile("default"));
+    }
+
+    void backendsFollowEachOthersConfigChanges() {
+        // 画面とデーモンは同じ設定ファイルを読み書きする。相手の保存は読み直し、自分の保存では何も起きない。
+        QTemporaryDir dir;
+        const QString path = dir.filePath("config.json");
+        Backend first(path, Backend::Mode::Detached);
+        Backend second(path, Backend::Mode::Detached);
+        QSignalSpy firstChanges(&first, &Backend::stateChanged);
+
+        first.setDeviceEnabled(false);
+        QTRY_VERIFY(!second.selectedDeviceEnabled());
+        first.setAutoSwitch(false);
+        const QString gameId = first.addProfile("Game", "steam");
+        first.useProfile(gameId);
+        QTRY_COMPARE(second.inUseProfileId(), gameId);
+        first.selectControl("thumb_1");
+        first.setBindingKeyCombo({"Ctrl"}, "Z");
+        first.setStickMode("8way");
+        first.selectDevice("viper-v3-pro");
+        QVERIFY(first.addDpiStage(1600));
+        QTRY_COMPARE(second.config().toJson(), first.config().toJson());
+        // ここまでの9回の操作のほかに、読み直しによる変更の知らせは出ていない。
+        QTest::qWait(150);
+        QCOMPARE(firstChanges.count(), 9);
+
+        // 読めないファイルに変わったら、そのことを知らせて、今の設定を使い続ける。
+        QVERIFY(write(path, "{ not json"));
+        QTRY_COMPARE(second.problems().size(), 1);
+        QVERIFY(second.problems().first().startsWith("Could not read config: "));
+        QCOMPARE(second.inUseProfileId(), gameId);
+        QTRY_COMPARE(first.problems().size(), 1);
+        first.selectDevice("tartarus-v2-pro");
+        first.setDeviceEnabled(true);
+        QTRY_VERIFY(second.selectedDeviceEnabled());
+        QVERIFY(second.problems().isEmpty());
+    }
+
+    void runtimeStateSurvivesTheSocket() {
+        omapse::RuntimeState state;
+        state.running = true;
+        state.querying = true;
+        state.permissions.uinputWritable = true;
+        state.permissions.unreadableDeviceIds = {"viper-v3-pro"};
+        state.dockStatus = omapse::DockStatus::Unsupported;
+        state.dockError = "no answer";
+        state.unsupportedDockProductId = 0x00b8;
+        state.lastError = "stopped";
+        omapse::DetectedDevice naga;
+        naga.deviceId = "naga-v3-pro";
+        naga.hardwareName = "Razer Mouse Dock Pro";
+        naga.vendorId = 0x1532;
+        naga.productId = 0x00a4;
+        naga.eventPaths = {"/dev/input/event5", "/dev/input/event6"};
+        naga.unreadablePaths = {"/dev/input/event6"};
+        naga.link = omapse::DeviceLink::Dock;
+        naga.mouseAvailable = false;
+        state.devices.insert(naga.deviceId, naga);
+        state.attachedPlates.insert("naga-v3-pro", "12");
+        state.profiles.insert("naga-v3-pro", "game");
+
+        const omapse::RuntimeState back = omapse::RuntimeState::fromJson(state.toJson());
+        QVERIFY(back.known);
+        QCOMPARE(back.toJson(), state.toJson());
+        QCOMPARE(back.dockStatus, omapse::DockStatus::Unsupported);
+        QCOMPARE(back.unsupportedDockProductId, uint16_t(0x00b8));
+        const omapse::DetectedDevice dev = back.devices.value("naga-v3-pro");
+        QCOMPARE(dev.productId, uint16_t(0x00a4));
+        QCOMPARE(dev.link, omapse::DeviceLink::Dock);
+        QVERIFY(!dev.mouseAvailable);
+        QVERIFY(!dev.readable());
+        QCOMPARE(dev.eventPaths.size(), 2);
+    }
+
+    void daemonServerTracksItsClients() {
+        QTemporaryDir dir;
+        const QString socket = dir.filePath("daemon.sock");
+        QVERIFY(!omapse::DaemonClient::answers(socket));
+        omapse::DaemonServer server;
+        QVERIFY(server.listen(socket));
+        QVERIFY(omapse::DaemonClient::answers(socket));
+
+        QSignalSpy wanted(&server, &omapse::DaemonServer::presenceWanted);
+        QSignalSpy starts(&server, &omapse::DaemonServer::startRequested);
+        QSignalSpy stops(&server, &omapse::DaemonServer::stopRequested);
+        {
+            omapse::DaemonClient client(socket);
+            QTRY_VERIFY(client.connected());
+            client.requestStart();
+            client.requestStop();
+            client.requestPresence(true);
+            QTRY_COMPARE(wanted.count(), 1);
+            QCOMPARE(wanted.last().first().toBool(), true);
+            QCOMPARE(starts.count(), 1);
+            QCOMPARE(stops.count(), 1);
+        }
+        // 画面が閉じたら、その画面のための確認はやめる。
+        QTRY_COMPARE(wanted.count(), 2);
+        QCOMPARE(wanted.last().first().toBool(), false);
+
+        // 前のデーモンがソケットを残していても、待ち受けを始められる。
+        QVERIFY(write(dir.filePath("stale.sock"), "left behind"));
+        omapse::DaemonServer next;
+        QVERIFY(next.listen(dir.filePath("stale.sock")));
+    }
+
+    void screenFollowsTheDaemon() {
+        QTemporaryDir dir;
+        const QString config = dir.filePath("config.json");
+        const QString socket = dir.filePath("daemon.sock");
+        const auto missing = [](const Backend &backend) {
+            return backend.problems().join('\n').contains("The Omapse daemon is not running");
+        };
+
+        // デーモンがいない間、画面はそのことを知らせる。
+        Backend screen(config, Backend::Mode::Client, nullptr, "/bin/false", dir.filePath("hyprland.sock"), socket);
+        QVERIFY(missing(screen));
+        QVERIFY(!screen.remapperRunning());
+
+        // デーモン役は機器に触らない。後から待ち受けを始めても、画面はつながる。
+        auto daemon = std::make_unique<Backend>(config, Backend::Mode::Detached);
+        QVERIFY(daemon->serveDaemon(socket));
+        QTRY_VERIFY(!missing(screen));
+
+        // 画面の「開始」はデーモンに届き、その結果が画面に返る。
+        screen.toggleRemapper();
+        QTRY_VERIFY(screen.problems().contains("The remapper stopped: Hardware access is disabled"));
+
+        // 押された入力は、選んでいる機器のものだけを図に出す。
+        emit daemon->controlActivity("viper-v3-pro", "left", true);
+        emit daemon->controlActivity("tartarus-v2-pro", "thumb_1", true);
+        QTRY_COMPARE(screen.activeControlId(), QString("thumb_1"));
+
+        // 使用中のプロファイルは、デーモンが設定を読み直して使い始めてから変わる。
+        screen.setAutoSwitch(false);
+        const QString gameId = screen.addProfile("Game");
+        screen.useProfile(gameId);
+        QCOMPARE(screen.inUseProfileId(), QString("default"));
+        QTRY_COMPARE(screen.inUseProfileId(), gameId);
+        QCOMPARE(daemon->inUseProfileId(), gameId);
+
+        // デーモンが終わると、画面は受け取った状態を捨てる。
+        daemon.reset();
+        QTRY_VERIFY(missing(screen));
     }
 
     void themeFallsBack() {
@@ -1159,7 +1304,7 @@ private slots:
         Translator translator(dir.path() + "/language");
         QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
-        Backend backend(dir.filePath("config.json"), false);
+        Backend backend(dir.filePath("config.json"), Backend::Mode::Detached);
 
         QQmlApplicationEngine engine;
         QStringList warnings;

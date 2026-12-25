@@ -1,10 +1,12 @@
 #pragma once
 
 #include "config.h"
+#include "daemonlink.h"
 #include "devices.h"
 #include "evdevrunner.h"
 #include "hyprlandwatcher.h"
 
+#include <QFileSystemWatcher>
 #include <QMap>
 #include <QObject>
 #include <QString>
@@ -53,8 +55,16 @@ class Backend : public QObject {
     Q_PROPERTY(int remappedCount READ remappedCount NOTIFY stateChanged)
 
 public:
-    explicit Backend(const QString &configPath = {}, bool enableHardware = true, QObject *parent = nullptr,
-                     const QString &hyprctl = {}, const QString &hyprlandSocket = {});
+    /// 機器との関わり方。
+    enum class Mode {
+        Detached, ///< 機器にもデーモンにも触らない。テスト用
+        Hardware, ///< 自分で機器を読み書きする。デーモンと、デーモンがいないときのCLI
+        Client,   ///< 機器には触らず、状態をデーモンから受け取る。画面と、デーモンがいるときのCLI
+    };
+
+    explicit Backend(const QString &configPath = {}, Mode mode = Mode::Client, QObject *parent = nullptr,
+                     const QString &hyprctl = {}, const QString &hyprlandSocket = {},
+                     const QString &daemonSocket = {});
 
     QVariantList devices() const;
     QString selectedDeviceId() const { return m_selectedDeviceId; }
@@ -62,7 +72,7 @@ public:
     QString selectedSidePlate() const;
     QStringList availableSidePlates() const;
     /// 選んでいる機器に付いているサイドパネル。"2"・"6"・"12"、付いていなければ"none"、分からなければ空。
-    QString attachedSidePlate() const { return m_runner.attachedSidePlate(m_selectedDeviceId); }
+    QString attachedSidePlate() const;
     QString activeStickMode() const;
     QString activeAnalogStick() const;
     bool activeStickRotated() const;
@@ -95,7 +105,7 @@ public:
     /// 最後にフォーカスした、Omapse以外のアプリのウィンドウクラス。
     QString lastAppClass() const { return m_lastAppClass; }
 
-    bool remapperRunning() const { return m_runner.running(); }
+    bool remapperRunning() const;
     bool permissionOk() const;
     QString statusMessage() const;
     /// 権限の不足や機器の判定失敗など、ユーザーの対処が要る問題。問題がなければ空。
@@ -142,8 +152,13 @@ public:
     /// ステージを持たないプロファイルに、機器が持っていたステージを取り込む。activeはstagesの中の位置。
     void importDpiStages(const QString &deviceId, const QString &profileId, const QList<int> &stages, int active);
 
+    /// リマップを始めるか止める。画面では、デーモンに頼む。デーモンがいなければ起動する。
     Q_INVOKABLE void toggleRemapper();
     bool startRemapper();
+    /// デーモンとして、画面からの接続を待ち受ける。socketPathが空なら既定の場所。
+    bool serveDaemon(const QString &socketPath = {}, QString *error = nullptr);
+    /// 機器とリマップの今の状態。画面では、デーモンから最後に受け取ったもの。
+    omapse::RuntimeState runtimeState() const;
     /// ウィンドウが前面にある間だけ、Dockのマウスの応答を確かめ続ける。
     Q_INVOKABLE void setWindowActive(bool active);
     /// Dockへの問い合わせが終わるまで待つ。すぐ結果を出して終わるCLI用。
@@ -160,9 +175,15 @@ signals:
     void windowChanged();
     void engineChanged();
     void activityChanged();
+    /// 機器の入力が押されたか離された。
+    void controlActivity(const QString &deviceId, const QString &controlId, bool pressed);
 
 private:
     void stopRemapper();
+    void launchDaemon();
+    void noteActivity(const QString &deviceId, const QString &controlId, bool pressed);
+    void reloadConfig();
+    QString effectiveProfile(const QString &deviceId) const;
     void applyWindowSwitch(const QString &windowClass);
     void persist();
     void ensureValidSelection();
@@ -170,10 +191,15 @@ private:
     QString connectionState(const QString &deviceId) const;
 
     QString m_configPath;
-    bool m_hardwareEnabled = true;
+    Mode m_mode = Mode::Client;
     omapse::AppConfig m_config;
     HyprlandWatcher m_hyprland;
     omapse::EvdevRunner m_runner;
+    omapse::DaemonClient *m_client = nullptr; // 画面だけが持つ
+    omapse::DaemonServer *m_server = nullptr; // デーモンだけが持つ
+    omapse::RuntimeState m_remote;            // デーモンから最後に受け取った状態
+    QFileSystemWatcher m_configWatcher;
+    QTimer m_configDebounce;
 
     QString m_selectedDeviceId = "tartarus-v2-pro";
     QString m_selectedControlId;
@@ -183,5 +209,8 @@ private:
     QString m_lastAppClass;
     QString m_configReadError;
     QString m_configSaveError;
+    QString m_daemonError;
+    bool m_windowActive = false;
+    bool m_pickedConnectedDevice = false;
     QTimer m_activityClear;
 };

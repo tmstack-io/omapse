@@ -30,7 +30,8 @@ These are the connections that were tested: the Tartarus and the BlackWidow by c
 - Editing a profile never changes the one in use: the list picks what you edit, and the focused app (or "Use this profile" with auto-switching off) picks what the remapper uses
 - Linux `evdev` + `uinput` remapper engine with stuck-key protection on mid-hold profile switches
 - Independent of what is stored on the device: see [How Remapping Works](#how-remapping-works)
-- Headless CLI and daemon subcommands (`omapse daemon`, `omapse devices --json`, `omapse status --json`)
+- A background daemon (`omapse daemon`) does the remapping, so it carries on after the window is closed: see [Running in the Background](#running-in-the-background)
+- `omapse devices --json` and `omapse status --json` report the devices and the remapper from the command line
 - `omapse onboard --json` reads the button assignments stored on a Naga V3 Pro through the Mouse Dock Pro, without changing them
 
 ## Keyboard Shortcuts
@@ -43,11 +44,26 @@ These are the connections that were tested: the Tartarus and the BlackWidow by c
 | `R` | Record a key or a shortcut for the selected button |
 | `Space` | Start or stop the remapper |
 | `?` | Show or hide the shortcuts overlay |
-| `Q` | Quit |
+| `Q` | Quit the window (the remapper keeps running) |
+
+## Running in the Background
+
+The remapping is done by a daemon, `omapse daemon`, and not by the window. The window edits the profiles and shows what the daemon reports, so closing it changes nothing about the remapping.
+
+- **Start** in the window launches the daemon if it is not running, and the daemon keeps running after the window is closed. **Stop** pauses the remapping and puts the devices back into their normal mode; the daemon itself stays, so the window still shows which devices are connected.
+- To have the remapper from login, without opening the window, add this line to `~/.config/hypr/autostart.lua`:
+
+  ```lua
+  o.launch_on_start("omapse daemon")
+  ```
+
+- The daemon reads `~/.config/omapse/config.json` again whenever the file changes, so what you change in the window, or by hand, applies at once.
+- Only one daemon runs at a time. `pkill -f "omapse daemon"` ends it, and it puts the devices back into their normal mode before it exits. After installing a new version, end the daemon and start it again.
+- While the daemon runs, it is the only program that talks to the devices: `omapse devices` and `omapse status` ask the daemon. Without it, the window cannot show which devices are connected, and says so.
 
 ## Permissions for Live Remapping
 
-Omapse reads `/dev/input/event*`, talks to the devices over `/dev/hidraw*`, and writes `/dev/uinput` as your own user. It needs no other driver or daemon: the kernel's standard HID drivers handle the devices. Install the udev rule, which lets the logged-in user use the supported Razer devices (and nothing else) and create the virtual output devices. The supported devices include a keyboard, so with the rule installed any program running as you can read what is typed on it:
+Omapse reads `/dev/input/event*`, talks to the devices over `/dev/hidraw*`, and writes `/dev/uinput` as your own user. It needs no driver of its own and no service from another project: the kernel's standard HID drivers handle the devices. Install the udev rule, which lets the logged-in user use the supported Razer devices (and nothing else) and create the virtual output devices. The supported devices include a keyboard, so with the rule installed any program running as you can read what is typed on it:
 
 ```bash
 sudo install -m 0644 share/70-omapse.rules /etc/udev/rules.d/70-omapse.rules
@@ -66,7 +82,7 @@ While the remapper runs, Omapse puts each device into its driver mode. In that m
 - A mouse in driver mode no longer switches DPI by itself, so Omapse does it. Each profile holds its own DPI stages and which one is active; Omapse writes them to the mouse's active settings when the remapper starts, when the profile changes, and when a button bound to a DPI action is pressed. As in normal mode, the Viper's bottom button steps to the next stage and the Naga's two buttons beside the left button step up and down. A profile with no stages yet takes the ones the mouse had the first time it is used.
 - The BlackWidow sends its `Fn` key and round buttons as vendor reports and its roller as a mouse wheel, and in driver mode it no longer acts on them itself. Omapse gives them the keys the keyboard sends in its normal mode: Play/Pause and Mute for the round buttons, volume for the roller, and, while `Fn` is held, Print Screen on `P`, Sleep on `Del`, Home on `PgUp`, End on `PgDn`, and Num Lock on `Ins`. The round buttons and the roller can be rebound like any key; the `Fn` combinations are fixed, and stop when `Fn` itself is bound to a key or disabled. The layout shown is the keyboard's original one: if you have moved keycaps around, the diagram still shows each switch where it is.
 - What a keyboard sends comes out of a virtual device named `Omapse Virtual Keyboard`, and what every other device sends out of one named `Omapse Virtual Input`. Hyprland can therefore treat the two differently: options you apply to keyboards, such as swapped modifier keys, can cover the first and leave out the second, so a `Ctrl` bound to a keypad or mouse button stays `Ctrl`.
-- When the remapper stops, the device returns to its normal mode, and the stick settings and DPI stages to what they were. These active settings are the only things Omapse writes to a device; the profiles saved in its onboard memory are not touched. If Omapse is killed before it can do that, the device stays in driver mode until it is powered off and on, or until Omapse runs again, and a mouse keeps the DPI stages Omapse last wrote.
+- When the remapper stops, the device returns to its normal mode, and the stick settings and DPI stages to what they were. These active settings are the only things Omapse writes to a device; the profiles saved in its onboard memory are not touched. If the daemon is killed before it can do that, the device stays in driver mode until it is powered off and on, or until the remapper runs again, and a mouse keeps the DPI stages Omapse last wrote.
 - Functions the device performed by itself through its onboard assignments, such as switching between the profiles saved on a mouse, or the BlackWidow's backlight brightness (`Fn`+`F11`/`F12`), macro recording (`Fn`+`F9`), and gaming mode (`Fn`+`F10`), are not carried out in driver mode.
 
 ## Connection States

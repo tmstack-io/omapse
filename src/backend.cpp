@@ -1,8 +1,13 @@
 #include "backend.h"
 
+#include <QCoreApplication>
+#include <QDir>
 #include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QProcess>
 #include <QRegularExpression>
 #include <QUuid>
 
@@ -21,14 +26,27 @@ QString slugify(const QString &text) {
 
 } // namespace
 
-Backend::Backend(const QString &configPath, bool enableHardware, QObject *parent, const QString &hyprctl,
-                 const QString &hyprlandSocket)
+Backend::Backend(const QString &configPath, Mode mode, QObject *parent, const QString &hyprctl,
+                 const QString &hyprlandSocket, const QString &daemonSocket)
     : QObject(parent),
       m_configPath(configPath.isEmpty() ? AppConfig::defaultPath() : configPath),
-      m_hardwareEnabled(enableHardware),
-      m_hyprland(this, hyprctl, hyprlandSocket, enableHardware),
-      m_runner(this, enableHardware) {
+      m_mode(mode),
+      m_hyprland(this, hyprctl, hyprlandSocket, mode != Mode::Detached),
+      m_runner(this, mode == Mode::Hardware) {
     m_config = AppConfig::load(m_configPath, &m_configReadError);
+
+    // 設定は画面とデーモンのどちらも書き換えるので、相手が保存したら読み直す。保存はファイルの置き換えで、
+    // ディレクトリの変更として届く。ファイルも見張るのは、手で上書きされた場合のため。
+    m_configDebounce.setSingleShot(true);
+    m_configDebounce.setInterval(50);
+    connect(&m_configDebounce, &QTimer::timeout, this, &Backend::reloadConfig);
+    connect(&m_configWatcher, &QFileSystemWatcher::directoryChanged, &m_configDebounce, qOverload<>(&QTimer::start));
+    connect(&m_configWatcher, &QFileSystemWatcher::fileChanged, &m_configDebounce, qOverload<>(&QTimer::start));
+    const QString configDir = QFileInfo(m_configPath).absolutePath();
+    if (QDir().mkpath(configDir))
+        m_configWatcher.addPath(configDir);
+    if (QFile::exists(m_configPath))
+        m_configWatcher.addPath(m_configPath);
 
     for (const auto &spec : supportedDevices())
         m_effectiveProfiles.insert(spec.id, m_config.devices.value(spec.id).activeProfileId);
@@ -71,19 +89,104 @@ Backend::Backend(const QString &configPath, bool enableHardware, QObject *parent
     connect(&m_runner, &EvdevRunner::errorChanged, this, &Backend::engineChanged);
     connect(&m_runner, &EvdevRunner::dpiActionRequested, this, &Backend::handleDpiAction);
     connect(&m_runner, &EvdevRunner::dpiStagesRead, this, &Backend::importDpiStages);
-    connect(&m_runner, &EvdevRunner::controlActivity, this,
-            [this](const QString &deviceId, const QString &controlId, bool pressed) {
-                if (deviceId != m_selectedDeviceId)
-                    return;
-                m_activeControlId = pressed ? controlId : QString();
-                if (pressed)
-                    m_activityClear.start();
-                emit activityChanged();
-            });
+    connect(&m_runner, &EvdevRunner::controlActivity, this, &Backend::controlActivity);
+
+    if (m_mode == Mode::Client) {
+        m_client = new DaemonClient(daemonSocket.isEmpty() ? daemonSocketPath() : daemonSocket, this);
+        connect(m_client, &DaemonClient::stateReceived, this, [this](const RuntimeState &state) {
+            m_remote = state;
+            // 最初に状態が届いたときも、今つながっている機器を優先して選ぶ。
+            if (!m_pickedConnectedDevice) {
+                m_pickedConnectedDevice = true;
+                if (!state.devices.isEmpty() && !state.devices.contains(m_selectedDeviceId)) {
+                    m_selectedDeviceId = state.devices.firstKey();
+                    m_selectedControlId.clear();
+                    ensureValidSelection();
+                }
+            }
+            emit stateChanged();
+            emit engineChanged();
+        });
+        connect(m_client, &DaemonClient::connectedChanged, this, [this] {
+            if (!m_client->connected()) {
+                m_remote = {};
+            } else {
+                m_daemonError.clear();
+                if (m_windowActive)
+                    m_client->requestPresence(true);
+            }
+            emit stateChanged();
+            emit engineChanged();
+        });
+        connect(m_client, &DaemonClient::activity, this, &Backend::noteActivity);
+    }
+}
+
+RuntimeState Backend::runtimeState() const {
+    if (m_mode == Mode::Client)
+        return m_remote;
+    RuntimeState state;
+    state.known = m_mode == Mode::Hardware;
+    state.running = m_runner.running();
+    state.querying = m_runner.querying();
+    state.permissions = m_runner.permissionStatus();
+    state.dockStatus = m_runner.dockStatus();
+    state.dockError = m_runner.dockError();
+    state.unsupportedDockProductId = m_runner.unsupportedDockProductId();
+    state.lastError = m_runner.lastError();
+    state.devices = m_runner.detectedDevices();
+    for (const auto &spec : supportedDevices()) {
+        const QString plate = m_runner.attachedSidePlate(spec.id);
+        if (!plate.isEmpty())
+            state.attachedPlates.insert(spec.id, plate);
+    }
+    state.profiles = m_effectiveProfiles;
+    return state;
+}
+
+QString Backend::effectiveProfile(const QString &deviceId) const {
+    // 画面は、デーモンが実際に使っているプロファイルを出す。
+    if (m_remote.known)
+        return m_remote.profiles.value(deviceId);
+    return m_effectiveProfiles.value(deviceId, m_config.devices.value(deviceId).activeProfileId);
+}
+
+void Backend::noteActivity(const QString &deviceId, const QString &controlId, bool pressed) {
+    if (deviceId != m_selectedDeviceId)
+        return;
+    m_activeControlId = pressed ? controlId : QString();
+    if (pressed)
+        m_activityClear.start();
+    emit activityChanged();
+}
+
+void Backend::reloadConfig() {
+    // 置き換えられたファイルは見張りから外れるので、見張り直す。
+    if (QFile::exists(m_configPath) && !m_configWatcher.files().contains(m_configPath))
+        m_configWatcher.addPath(m_configPath);
+    QString error;
+    const AppConfig loaded = AppConfig::load(m_configPath, &error);
+    if (error != m_configReadError) {
+        m_configReadError = error;
+        emit engineChanged();
+    }
+    // 自分の保存で起きた知らせなら、中身は同じ。読めないファイルでは、今の設定を使い続ける。
+    if (!error.isEmpty() || loaded.toJson() == m_config.toJson())
+        return;
+    m_config = loaded;
+    for (auto it = m_config.devices.constBegin(); it != m_config.devices.constEnd(); ++it) {
+        const DeviceConfig &dc = it.value();
+        m_effectiveProfiles[it.key()] = dc.autoSwitch && !m_hyprland.windowClass().isEmpty()
+                                            ? dc.resolveProfileForWindow(m_hyprland.windowClass())
+                                            : dc.activeProfileId;
+    }
+    ensureValidSelection();
+    pushRunnerConfig();
+    emit stateChanged();
 }
 
 QString Backend::connectionState(const QString &deviceId) const {
-    const auto detected = m_runner.detectedDevices();
+    const auto detected = runtimeState().devices;
     if (!detected.contains(deviceId))
         return "offline";
     const auto &dev = detected[deviceId];
@@ -100,11 +203,11 @@ QString Backend::connectionState(const QString &deviceId) const {
 
 QVariantList Backend::devices() const {
     QVariantList out;
-    const auto detected = m_runner.detectedDevices();
+    const RuntimeState runtime = runtimeState();
+    const auto &detected = runtime.devices;
     for (const auto &spec : supportedDevices()) {
         const auto dc = m_config.devices.value(spec.id);
-        const QString profId = m_effectiveProfiles.value(spec.id, dc.activeProfileId);
-        const Profile *prof = dc.findProfile(profId);
+        const Profile *prof = dc.findProfile(effectiveProfile(spec.id));
         int mapped = 0;
         if (prof) {
             for (const auto &a : prof->bindings)
@@ -118,7 +221,7 @@ QVariantList Backend::devices() const {
         const bool readable = detected.contains(spec.id) && detected[spec.id].readable();
         row.insert("connected", detected.contains(spec.id));
         row.insert("state", connectionState(spec.id));
-        row.insert("remapping", m_runner.running() && dc.enabled && readable);
+        row.insert("remapping", runtime.running && dc.enabled && readable);
         row.insert("enabled", dc.enabled);
         row.insert("remappedCount", mapped);
         out.append(row);
@@ -132,6 +235,10 @@ bool Backend::selectedDeviceEnabled() const {
 
 QString Backend::selectedSidePlate() const {
     return m_config.devices.value(m_selectedDeviceId).sidePlate;
+}
+
+QString Backend::attachedSidePlate() const {
+    return runtimeState().attachedPlates.value(m_selectedDeviceId);
 }
 
 QStringList Backend::availableSidePlates() const {
@@ -232,7 +339,7 @@ bool Backend::editProfileIsDefault() const {
 
 QString Backend::inUseProfileId() const {
     const auto dc = m_config.devices.value(m_selectedDeviceId);
-    const QString eff = m_effectiveProfiles.value(m_selectedDeviceId, dc.activeProfileId);
+    const QString eff = effectiveProfile(m_selectedDeviceId);
     if (dc.findProfile(eff))
         return eff;
     return dc.activeProfileId;
@@ -313,19 +420,24 @@ QVariantList Backend::keyOptions() const {
     return out;
 }
 
+bool Backend::remapperRunning() const {
+    return runtimeState().running;
+}
+
 bool Backend::permissionOk() const {
-    if (!m_hardwareEnabled)
+    const RuntimeState runtime = runtimeState();
+    if (!runtime.known)
         return true;
-    const auto perm = m_runner.permissionStatus();
-    return perm.uinputWritable && perm.unreadableDeviceIds.isEmpty();
+    return runtime.permissions.uinputWritable && runtime.permissions.unreadableDeviceIds.isEmpty();
 }
 
 QString Backend::statusMessage() const {
-    if (!m_hardwareEnabled)
+    const RuntimeState runtime = runtimeState();
+    if (!runtime.known)
         return {};
-    if (m_runner.running())
+    if (runtime.running)
         return tr("Remapper active");
-    if (m_runner.detectedDevices().isEmpty())
+    if (runtime.devices.isEmpty())
         return tr("No supported Razer devices detected");
     return tr("Ready to remap");
 }
@@ -336,10 +448,15 @@ QStringList Backend::problems() const {
         out << tr("Could not read config: %1").arg(m_configReadError);
     if (!m_configSaveError.isEmpty())
         out << tr("Could not save config: %1").arg(m_configSaveError);
-    if (!m_hardwareEnabled)
+    if (!m_daemonError.isEmpty())
+        out << m_daemonError;
+    else if (m_client && !m_client->connected())
+        out << tr("The Omapse daemon is not running, so the devices cannot be shown. Press Start to launch it.");
+    const RuntimeState runtime = runtimeState();
+    if (!runtime.known)
         return out;
 
-    const auto perm = m_runner.permissionStatus();
+    const auto &perm = runtime.permissions;
     if (!perm.uinputWritable)
         out << tr("Cannot create virtual input devices: /dev/uinput is not writable. Install the udev rule from the README.");
     if (!perm.unreadableDeviceIds.isEmpty()) {
@@ -350,14 +467,14 @@ QStringList Backend::problems() const {
         }
         out << tr("Cannot read input from %1. Install the udev rule from the README.").arg(names.join(", "));
     }
-    if (m_runner.dockStatus() == DockStatus::Failed)
-        out << tr("Could not ask the Mouse Dock Pro which mouse it carries: %1").arg(m_runner.dockError());
-    if (m_runner.dockStatus() == DockStatus::Unsupported) {
+    if (runtime.dockStatus == DockStatus::Failed)
+        out << tr("Could not ask the Mouse Dock Pro which mouse it carries: %1").arg(runtime.dockError);
+    if (runtime.dockStatus == DockStatus::Unsupported) {
         out << tr("The mouse paired with the Mouse Dock Pro is not supported (product %1).")
-                   .arg(m_runner.unsupportedDockProductId(), 4, 16, QLatin1Char('0'));
+                   .arg(runtime.unsupportedDockProductId, 4, 16, QLatin1Char('0'));
     }
-    if (!m_runner.running() && !m_runner.lastError().isEmpty())
-        out << tr("The remapper stopped: %1").arg(m_runner.lastError());
+    if (!runtime.running && !runtime.lastError.isEmpty())
+        out << tr("The remapper stopped: %1").arg(runtime.lastError);
     return out;
 }
 
@@ -763,10 +880,39 @@ void Backend::resetProfileBindings() {
 }
 
 void Backend::toggleRemapper() {
+    if (m_client) {
+        if (!m_client->connected())
+            launchDaemon();
+        else if (m_remote.running)
+            m_client->requestStop();
+        else
+            m_client->requestStart();
+        return;
+    }
     if (m_runner.running())
         stopRemapper();
     else
         startRemapper();
+}
+
+void Backend::launchDaemon() {
+    // 起動したデーモンは、この画面を閉じても動き続ける。
+    const bool started = QProcess::startDetached(QCoreApplication::applicationFilePath(), {"daemon"});
+    m_daemonError = started ? QString() : tr("Could not start the Omapse daemon.");
+    emit engineChanged();
+}
+
+bool Backend::serveDaemon(const QString &socketPath, QString *error) {
+    m_server = new DaemonServer(this);
+    connect(m_server, &DaemonServer::startRequested, this, &Backend::startRemapper);
+    connect(m_server, &DaemonServer::stopRequested, this, &Backend::stopRemapper);
+    connect(m_server, &DaemonServer::presenceWanted, &m_runner, &EvdevRunner::setPresencePolling);
+    connect(this, &Backend::controlActivity, m_server, &DaemonServer::publishActivity);
+    const auto publish = [this] { m_server->publish(runtimeState()); };
+    connect(this, &Backend::stateChanged, m_server, publish);
+    connect(this, &Backend::engineChanged, m_server, publish);
+    publish();
+    return m_server->listen(socketPath.isEmpty() ? daemonSocketPath() : socketPath, error);
 }
 
 bool Backend::startRemapper() {
@@ -781,15 +927,24 @@ void Backend::stopRemapper() {
 }
 
 void Backend::setWindowActive(bool active) {
-    m_runner.setPresencePolling(active);
+    m_windowActive = active;
+    if (m_client)
+        m_client->requestPresence(active);
+    else
+        m_runner.setPresencePolling(active);
 }
 
 void Backend::waitForDevices() {
-    if (!m_runner.querying())
+    // デーモンに尋ねるときは、最初の状態が届くまでも待つ。
+    const auto waiting = [this] {
+        const RuntimeState runtime = runtimeState();
+        return runtime.querying || (m_client && !runtime.known);
+    };
+    if (!waiting())
         return;
     QEventLoop loop;
-    connect(&m_runner, &EvdevRunner::devicesChanged, &loop, [&] {
-        if (!m_runner.querying())
+    connect(this, &Backend::stateChanged, &loop, [&] {
+        if (!waiting())
             loop.quit();
     });
     // 機器が応答しないときに、CLIが終わらなくなるのを防ぐ。
@@ -805,7 +960,7 @@ void Backend::refreshTranslations() {
 QJsonObject Backend::statusJson() const {
     QJsonObject obj;
     obj.insert("configPath", m_configPath);
-    obj.insert("running", m_runner.running());
+    obj.insert("running", remapperRunning());
     obj.insert("permissionOk", permissionOk());
     obj.insert("statusMessage", statusMessage());
     obj.insert("problems", QJsonArray::fromStringList(problems()));
@@ -818,7 +973,8 @@ QJsonObject Backend::statusJson() const {
 
 QJsonObject Backend::devicesJson() const {
     QJsonArray arr;
-    const auto detected = m_runner.detectedDevices();
+    const RuntimeState runtime = runtimeState();
+    const auto &detected = runtime.devices;
     for (const auto &spec : supportedDevices()) {
         QJsonObject d;
         d.insert("id", spec.id);
@@ -833,7 +989,7 @@ QJsonObject Backend::devicesJson() const {
             d.insert("productId", QString("0x%1").arg(det.productId, 4, 16, QLatin1Char('0')));
             d.insert("readable", det.readable());
             if (!spec.sidePlates.isEmpty())
-                d.insert("attachedSidePlate", m_runner.attachedSidePlate(spec.id));
+                d.insert("attachedSidePlate", runtime.attachedPlates.value(spec.id));
             QJsonArray paths;
             for (const QString &p : det.eventPaths)
                 paths.append(p);

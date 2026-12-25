@@ -5,6 +5,7 @@
 #include <QIcon>
 #include <QJsonDocument>
 #include <QKeySequence>
+#include <QLockFile>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
@@ -40,7 +41,7 @@ void printHelp() {
     std::cout << "Omapse — key remapper for Razer devices on Omarchy\n\n"
               << "Usage:\n"
               << "  omapse [open]             Launch the GUI window\n"
-              << "  omapse daemon             Run the evdev/uinput remapper headlessly\n"
+              << "  omapse daemon             Run the remapper in the background, with no window\n"
               << "  omapse devices [--json]   List supported and connected Razer devices\n"
               << "  omapse status [--json]    Show current config, profiles, and permissions\n"
               << "  omapse onboard [--json]   Read the button assignments stored on a docked Naga V3 Pro\n"
@@ -114,8 +115,14 @@ int runCli(int argc, char *argv[]) {
         return 0;
     }
 
+    // デーモンが動いていれば、機器には触らずデーモンに尋ねる。
+    const auto cliMode = [] {
+        return omapse::DaemonClient::answers(omapse::daemonSocketPath()) ? Backend::Mode::Client
+                                                                         : Backend::Mode::Hardware;
+    };
+
     if (cmd == "devices") {
-        Backend backend({}, true);
+        Backend backend({}, cliMode());
         backend.waitForDevices();
         if (json) {
             std::cout << QJsonDocument(backend.devicesJson()).toJson(QJsonDocument::Indented).toStdString();
@@ -131,7 +138,7 @@ int runCli(int argc, char *argv[]) {
     }
 
     if (cmd == "status") {
-        Backend backend({}, true);
+        Backend backend({}, cliMode());
         backend.waitForDevices();
         if (json) {
             std::cout << QJsonDocument(backend.statusJson()).toJson(QJsonDocument::Indented).toStdString();
@@ -149,13 +156,26 @@ int runCli(int argc, char *argv[]) {
         return runOnboard(json);
 
     if (cmd == "daemon") {
+        // 機器に触る前にロックを取る。続けて2つ起動されても、同じ機器を取り合わないようにするため。
+        QLockFile lock(omapse::daemonSocketPath() + ".lock");
+        lock.setStaleLockTime(0);
+        if (!lock.tryLock()) {
+            std::cerr << "omapse daemon: already running\n";
+            return 1;
+        }
         std::signal(SIGINT, handleSignal);
         std::signal(SIGTERM, handleSignal);
-        Backend backend({}, true);
+        Backend backend({}, Backend::Mode::Hardware);
+        QString error;
+        if (!backend.serveDaemon({}, &error)) {
+            std::cerr << "omapse daemon: cannot listen on " << omapse::daemonSocketPath().toStdString() << ": "
+                      << error.toStdString() << "\n";
+            return 1;
+        }
+        // 始められなくても終了しない。原因は画面に出て、直した後に画面から始められる。
         if (!backend.startRemapper()) {
             for (const QString &problem : backend.problems())
                 std::cerr << "omapse daemon: " << problem.toStdString() << "\n";
-            return 1;
         }
         return app.exec();
     }
