@@ -36,8 +36,9 @@ if ((${#daemons[@]})); then
             exit 1
         fi
     done
-    # 端末を閉じても残るように、端末から切り離して起動する。
-    setsid "$binary" daemon >/dev/null 2>&1 </dev/null &
+    # デーモン自身のスコープで、端末から切り離して起動する。実行した端末やアプリのスコープに残すと、
+    # それが終わるときに一緒に止められる。
+    setsid uwsm-app -- "$binary" daemon >/dev/null 2>&1 </dev/null &
     echo "Restarted the daemon with the new version."
 else
     echo "The daemon is not running. Open Omapse and press Start to launch it."
