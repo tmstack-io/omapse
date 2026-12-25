@@ -57,7 +57,8 @@ bool isGamepadNode(const QString &evHex) {
     return ok && (evBits & (1ULL << EV_KEY)) && (evBits & (1ULL << EV_ABS)) && !(evBits & (1ULL << EV_REL));
 }
 
-int createVirtualUinput(QString *error) {
+// 仮想デバイスを1つ作る。productは、同じ名前を持たない2つを見分けるための番号。
+int createVirtualUinput(const char *name, uint16_t product, QString *error) {
     const int fd = ::open("/dev/uinput", O_WRONLY | O_NONBLOCK);
     if (fd < 0) {
         if (error)
@@ -81,10 +82,10 @@ int createVirtualUinput(QString *error) {
         enableBit(UI_SET_RELBIT, rel);
 
     struct uinput_setup usetup{};
-    std::snprintf(usetup.name, UINPUT_MAX_NAME_SIZE, "Omapse Virtual Input");
+    std::snprintf(usetup.name, UINPUT_MAX_NAME_SIZE, "%s", name);
     usetup.id.bustype = BUS_VIRTUAL;
     usetup.id.vendor = 0x1532;
-    usetup.id.product = 0x9999;
+    usetup.id.product = product;
     usetup.id.version = 1;
 
     if (::ioctl(fd, UI_DEV_SETUP, &usetup) < 0 || ::ioctl(fd, UI_DEV_CREATE) < 0) {
@@ -607,9 +608,16 @@ void EvdevRunner::wakeWorker() {
 }
 
 void EvdevRunner::workerLoop() {
+    // キーボードの出力は、ほかの機器の出力とは別の仮想デバイスへ出す。コンポジターがキーボードにだけ掛けている
+    // 設定（修飾キーの入れ替えなど）を、キーパッドやマウスが送るキーには掛けずに済ませるため。
     QString err;
-    const int uinputFd = createVirtualUinput(&err);
-    if (uinputFd < 0) {
+    const int inputFd = createVirtualUinput("Omapse Virtual Input", 0x9999, &err);
+    const int keyboardFd = inputFd < 0 ? -1 : createVirtualUinput("Omapse Virtual Keyboard", 0x9998, &err);
+    if (keyboardFd < 0) {
+        if (inputFd >= 0) {
+            ::ioctl(inputFd, UI_DEV_DESTROY);
+            ::close(inputFd);
+        }
         m_running.store(false);
         QMetaObject::invokeMethod(
             this,
@@ -622,6 +630,12 @@ void EvdevRunner::workerLoop() {
             Qt::QueuedConnection);
         return;
     }
+
+    // その機器の出力を書く仮想デバイス。
+    auto outputFd = [&](const QString &deviceId) {
+        const DeviceSpec *spec = findDeviceSpec(deviceId);
+        return spec && spec->kind == "keyboard" ? keyboardFd : inputFd;
+    };
 
     // 開いている入力の経路。
     struct OpenSource {
@@ -676,8 +690,8 @@ void EvdevRunner::workerLoop() {
                 engines[spec.id].setDevice(&spec);
             const DeviceConfig dc = cfg.devices.value(spec.id);
             // 付いているプレートが分かるまでは、画面で選んでいるプレートとして扱う。
-            writeUinputEvents(uinputFd, engines[spec.id].setProfile(activeProfileOf(dc, active.value(spec.id)),
-                                                                    plates.value(spec.id, dc.sidePlate)));
+            writeUinputEvents(outputFd(spec.id), engines[spec.id].setProfile(activeProfileOf(dc, active.value(spec.id)),
+                                                                             plates.value(spec.id, dc.sidePlate)));
         }
     };
 
@@ -775,7 +789,7 @@ void EvdevRunner::workerLoop() {
         state.lastError = error;
         // 押している最中に設定を変えると、機器は離したことを知らせてこない。押したままの出力を残さない。
         if (state.applied)
-            writeUinputEvents(uinputFd, engines[target.deviceId].releaseAll());
+            writeUinputEvents(outputFd(target.deviceId), engines[target.deviceId].releaseAll());
     };
 
     // 機器を通常モードに戻し、スティックとDPIの設定を書き換える前の値にする。
@@ -807,7 +821,7 @@ void EvdevRunner::workerLoop() {
             if (other.target.deviceId == source.target.deviceId)
                 return;
         }
-        writeUinputEvents(uinputFd, engines[source.target.deviceId].releaseAll());
+        writeUinputEvents(outputFd(source.target.deviceId), engines[source.target.deviceId].releaseAll());
     };
 
     // 読む経路とドライバーモードの機器を、いまつながっていて有効な機器に合わせる。
@@ -894,7 +908,7 @@ void EvdevRunner::workerLoop() {
     auto forwardKey = [&](const QString &deviceId, uint32_t code, int32_t value) {
         QString controlId;
         uint32_t action = 0;
-        writeUinputEvents(uinputFd, engines[deviceId].processKey(code, value, &controlId, &action));
+        writeUinputEvents(outputFd(deviceId), engines[deviceId].processKey(code, value, &controlId, &action));
         requestDeviceAction(deviceId, action);
         if (!controlId.isEmpty() && (value == 0 || value == 1))
             notifyActivity(deviceId, controlId, value == 1);
@@ -909,7 +923,7 @@ void EvdevRunner::workerLoop() {
                     continue;
                 QString sector;
                 const QList<OutputEvent> out = engines[deviceId].processStickAxis(ie.code, ie.value, &sector);
-                writeUinputEvents(uinputFd, out);
+                writeUinputEvents(outputFd(deviceId), out);
                 if (sector != source.stickSector) {
                     if (!source.stickSector.isEmpty())
                         notifyActivity(deviceId, source.stickSector, false);
@@ -922,7 +936,7 @@ void EvdevRunner::workerLoop() {
             } else if (ie.type == EV_REL) {
                 QString controlId;
                 uint32_t action = 0;
-                writeUinputEvents(uinputFd, engines[deviceId].processRel(ie.code, ie.value, &controlId, &action));
+                writeUinputEvents(outputFd(deviceId), engines[deviceId].processRel(ie.code, ie.value, &controlId, &action));
                 requestDeviceAction(deviceId, action);
                 if (!controlId.isEmpty())
                     notifyActivity(deviceId, controlId, true);
@@ -1019,8 +1033,8 @@ void EvdevRunner::workerLoop() {
 
     // 仮想デバイスを壊す前に、押したままのキーをすべて離す。終了時に修飾キーや
     // ボタンが押されたまま残らないようにする。
-    for (auto &engine : engines)
-        writeUinputEvents(uinputFd, engine.releaseAll());
+    for (auto it = engines.begin(); it != engines.end(); ++it)
+        writeUinputEvents(outputFd(it.key()), it.value().releaseAll());
 
     for (const auto &source : std::as_const(sources)) {
         if (source.target.kind == SourceKind::Evdev || source.target.kind == SourceKind::Stick)
@@ -1029,8 +1043,10 @@ void EvdevRunner::workerLoop() {
     }
     for (const auto &state : std::as_const(controls))
         restoreControl(state);
-    ::ioctl(uinputFd, UI_DEV_DESTROY);
-    ::close(uinputFd);
+    for (const int fd : {inputFd, keyboardFd}) {
+        ::ioctl(fd, UI_DEV_DESTROY);
+        ::close(fd);
+    }
 }
 
 } // namespace omapse
