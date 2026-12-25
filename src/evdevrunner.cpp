@@ -668,6 +668,11 @@ void EvdevRunner::workerLoop() {
         uint8_t output = 0;
     };
 
+    // 占有して読む経路かどうか。
+    const auto grabs = [](const SourceTarget &target) {
+        return target.kind == SourceKind::Evdev || target.kind == SourceKind::Stick;
+    };
+
     QList<OpenSource> sources;
     // キーが離されるのを待っている経路。占有せずに開き、離されたことを知るためだけに見る。
     QList<int> waitingFds;
@@ -799,9 +804,18 @@ void EvdevRunner::workerLoop() {
         if (error != state.lastError && !error.isEmpty())
             qWarning("omapse: cannot set up %s: %s", qPrintable(target.deviceId), qPrintable(error));
         state.lastError = error;
-        // 押している最中に設定を変えると、機器は離したことを知らせてこない。押したままの出力を残さない。
-        if (state.applied)
-            writeUinputEvents(outputFd(target.deviceId), engines[target.deviceId].releaseAll());
+        if (!state.applied)
+            return;
+        // 設定を書く前に届いていた入力は読み捨てる。押している最中に設定を変えると、機器は離したことを
+        // 知らせてこないので、通すと押されたままになる。すでに通した分は、ここで離す。
+        for (const OpenSource &source : std::as_const(sources)) {
+            if (source.target.deviceId != target.deviceId || !grabs(source.target))
+                continue;
+            struct input_event ie{};
+            while (::read(source.fd, &ie, sizeof(ie)) == sizeof(ie)) {
+            }
+        }
+        writeUinputEvents(outputFd(target.deviceId), engines[target.deviceId].releaseAll());
     };
 
     // 機器を通常モードに戻し、スティックとDPIの設定を書き換える前の値にする。
@@ -856,9 +870,6 @@ void EvdevRunner::workerLoop() {
         for (const int fd : std::as_const(waitingFds))
             ::close(fd);
         waitingFds.clear();
-        const auto grabs = [](const SourceTarget &target) {
-            return target.kind == SourceKind::Evdev || target.kind == SourceKind::Stick;
-        };
         QList<OpenSource> opened;
         QSet<QString> held;
         for (const SourceTarget &target : std::as_const(sourceTargets)) {

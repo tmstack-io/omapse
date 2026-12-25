@@ -270,7 +270,8 @@ QList<OutputEvent> RemapEngine::processKey(uint32_t code, int32_t value, QString
         }
     }
 
-    // 既定ではそのまま通す。
+    // 既定ではそのまま通す。押したままの出力を離すときに漏れないよう、これも記録する。
+    m_held.insert(code, {false, {evdevCode}});
     out.append({EV_KEY, evdevCode, 1});
     appendSyn(out);
     return out;

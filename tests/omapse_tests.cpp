@@ -531,6 +531,12 @@ private slots:
         QCOMPARE(ctrlId, QString("tilt_left"));
         QCOMPARE(nagaEngine.releaseAll()[0], (OutputEvent{EV_KEY, KEY_F14, 0}));
 
+        // 割り当てのないキーも、押したままなら離す。離した後の解放は、もう一度そのまま通す。
+        QCOMPARE(nagaEngine.processKey(KEY_P, 1)[0], (OutputEvent{EV_KEY, KEY_P, 1}));
+        QCOMPARE(nagaEngine.releaseAll()[0], (OutputEvent{EV_KEY, KEY_P, 0}));
+        QVERIFY(nagaEngine.releaseAll().isEmpty());
+        QCOMPARE(nagaEngine.processKey(KEY_P, 0)[0], (OutputEvent{EV_KEY, KEY_P, 0}));
+
         // 同じキーを送るサイドボタンは、付いているプレートの割り当てで変換する。
         Profile plates;
         plates.bindings.insert("p12_1", {ActionKind::KeyCombo, {}, "KEY_F15"});
