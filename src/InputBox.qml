@@ -15,6 +15,7 @@ Rectangle {
     signal canceled()
 
     function startEditing() { input.forceActiveFocus() }
+    function selectAll() { input.selectAll() }
     function stopEditing() { input.focus = false }
 
     readonly property color line: Qt.tint(theme.background, theme.light ? "#30000000" : "#30ffffff")

@@ -60,6 +60,11 @@ void click(QQuickWindow *window, QQuickItem *target) {
     QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center.toPoint());
 }
 
+/// 開いているポップアップの中から、名前で部品を探す。
+QQuickItem *popupItem(QObject *popup, const QString &name) {
+    return item(popup->property("contentItem").value<QQuickItem *>(), name);
+}
+
 /// 文字列を1文字ずつ打つ。
 void type(QQuickWindow *window, const QByteArray &text) {
     for (const char c : text)
@@ -68,8 +73,10 @@ void type(QQuickWindow *window, const QByteArray &text) {
 
 QString fakeHyprctl(const QString &directory) {
     const QString command = directory + "/hyprctl";
-    write(command, "#!/bin/bash\necho >> '" + directory.toUtf8() + "/calls'\ncat '" + directory.toUtf8()
-                       + "/response.json'\n");
+    // 開いているウィンドウの問い合わせにはclients.jsonを、ほかにはresponse.jsonを返す。
+    write(command, "#!/bin/bash\necho >> '" + directory.toUtf8() + "/calls'\nif [[ \" $* \" == *' clients '* ]]; then cat '"
+                       + directory.toUtf8() + "/clients.json'; else cat '" + directory.toUtf8()
+                       + "/response.json'; fi\n");
     QFile::setPermissions(command, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
     return command;
 }
@@ -991,17 +998,29 @@ private slots:
         QTRY_COMPARE(backend.activeWindowClass(), QString("firefox"));
         QCOMPARE(backend.inUseProfileId(), browserId);
         QCOMPARE(backend.editProfileId(), QString("default"));
-        QCOMPARE(backend.lastAppClass(), QString("firefox"));
 
         client->write("activewindow>>foot,Shell\n");
         client->flush();
         QTRY_COMPARE(backend.inUseProfileId(), QString("default"));
 
-        // Omapse自身にフォーカスが移っても、直前のアプリを覚えている。
         client->write("activewindow>>omapse,Omapse\n");
         client->flush();
         QTRY_COMPARE(backend.activeWindowClass(), QString("omapse"));
-        QCOMPARE(backend.lastAppClass(), QString("foot"));
+
+        // 開いているアプリは、最近使った順に、アプリごとに1つずつ出す。Omapse自身とクラスのないウィンドウは出さない。
+        QVERIFY(write(hypr.filePath("clients.json"),
+                      R"([{"class":"chromium","title":"Docs","focusHistoryID":2},
+                          {"class":"omapse","title":"Omapse","focusHistoryID":0},
+                          {"class":"foot","title":"vim","focusHistoryID":3},
+                          {"class":"foot","title":"~","focusHistoryID":1},
+                          {"class":"","title":"","focusHistoryID":4}])"));
+        QSignalSpy appsChanged(&backend, &Backend::openAppsChanged);
+        backend.refreshOpenApps();
+        QVERIFY(appsChanged.wait());
+        QCOMPARE(backend.openApps().size(), 2);
+        QCOMPARE(backend.openApps()[0].toMap().value("appClass").toString(), QString("foot"));
+        QCOMPARE(backend.openApps()[0].toMap().value("title").toString(), QString("~"));
+        QCOMPARE(backend.openApps()[1].toMap().value("appClass").toString(), QString("chromium"));
 
         // 連動アプリを足すと、すぐに切り替えの判定に使う。外すと既定へ戻る。
         backend.addProfileRule(browserId, "omapse");
@@ -1310,7 +1329,13 @@ private slots:
         Translator translator(dir.path() + "/language");
         QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
-        Backend backend(dir.filePath("config.json"), Backend::Mode::Detached);
+        QTemporaryDir hypr;
+        QVERIFY(write(hypr.filePath("response.json"), "{}"));
+        QVERIFY(write(hypr.filePath("clients.json"),
+                      R"([{"class":"omapse","title":"Omapse","focusHistoryID":0},
+                          {"class":"foot","title":"~","focusHistoryID":1},
+                          {"class":"chromium","title":"Docs","focusHistoryID":2}])"));
+        Backend backend(dir.filePath("config.json"), Backend::Mode::Detached, nullptr, fakeHyprctl(hypr.path()));
 
         QQmlApplicationEngine engine;
         QStringList warnings;
@@ -1361,40 +1386,68 @@ private slots:
         click(window, item(root, "stickDirection_unrotated"));
         QVERIFY(!backend.activeStickRotated());
 
-        // Nで新しいプロファイルの名前を入力する。入力中は1文字のショートカットが効かない。
+        // Nか「+ 新規」で、空いている番号の名前のプロファイルができ、名前の欄がそのまま打ち直せる状態になる。
+        // 入力中は1文字のショートカットが効かない。
+        auto *nameBox = item(root, "profileNameBox");
+        auto *nameInput = item(nameBox, "input");
         QTest::keyClick(window, Qt::Key_N);
-        auto *newName = item(item(root, "newProfileBox"), "input");
-        QVERIFY(newName);
-        QTRY_VERIFY(newName->hasActiveFocus());
+        QCOMPARE(backend.editProfileId(), QString("profile-2"));
+        QCOMPARE(backend.editProfileName(), QString("Profile 2"));
+        QCOMPARE(backend.inUseProfileId(), QString("default"));
+        QTRY_VERIFY(nameInput->hasActiveFocus());
+        // 新しいプロファイルのスティックは4方向で、名前に含まれるMを打っても切り替わらない。
         type(window, "Game 2");
-        QCOMPARE(backend.activeStickMode(), QString("8way"));
+        QCOMPARE(backend.activeStickMode(), QString("4way"));
         QCOMPARE(backend.selectedDeviceId(), QString("tartarus-v2-pro"));
         QTest::keyClick(window, Qt::Key_Return);
-        QCOMPARE(backend.editProfileId(), QString("game-2"));
-        QCOMPARE(backend.inUseProfileId(), QString("default"));
+        QCOMPARE(backend.editProfileName(), QString("Game 2"));
         QCOMPARE(title->property("text").toString(), QString("Game 2"));
-        QVERIFY(!newName->hasActiveFocus());
+        QCOMPARE(item(root, "settingsHeading")->property("text").toString(), QString("Settings for “Game 2”"));
+        QVERIFY(!nameInput->hasActiveFocus());
+        click(window, item(root, "newProfileButton"));
+        QCOMPARE(backend.editProfileName(), QString("Profile 3"));
+        QTRY_VERIFY(nameInput->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Escape);
+        backend.deleteProfile(backend.editProfileId());
+        backend.selectProfile("profile-2");
 
-        // 連動アプリを入力して足し、チップを押して外す。
-        auto *ruleBox = item(root, "ruleBox");
-        QVERIFY(ruleBox && ruleBox->isVisible());
-        click(window, ruleBox);
-        QTRY_VERIFY(item(ruleBox, "input")->hasActiveFocus());
+        // 連動アプリは、開いているアプリの一覧から選ぶ。Omapse自身は一覧に出ない。
+        auto *addApp = item(root, "addAppButton");
+        auto *picker = window->findChild<QObject *>("appPicker");
+        QVERIFY(addApp && addApp->isVisible() && picker);
+        click(window, addApp);
+        QTRY_VERIFY(picker->property("opened").toBool());
+        QTRY_VERIFY(popupItem(picker, "app_foot"));
+        QVERIFY(popupItem(picker, "app_chromium"));
+        QVERIFY(!popupItem(picker, "app_omapse"));
+        click(window, popupItem(picker, "app_foot"));
+        QCOMPARE(backend.editProfileRules(), QStringList({"foot"}));
+        QTRY_VERIFY(!picker->property("visible").toBool());
+
+        // 一覧にないアプリは、クラス名を入力して足す。足したアプリは一覧から消える。チップを押すと外す。
+        click(window, addApp);
+        QTRY_VERIFY(picker->property("opened").toBool());
+        QTRY_VERIFY(!popupItem(picker, "app_foot"));
+        auto *classBox = popupItem(picker, "appClassBox");
+        click(window, classBox);
+        QTRY_VERIFY(item(classBox, "input")->hasActiveFocus());
         type(window, "steam_app_*");
         QTest::keyClick(window, Qt::Key_Return);
-        QCOMPARE(backend.editProfileRules(), QStringList({"steam_app_*"}));
-        QTest::keyClick(window, Qt::Key_Escape);
+        QCOMPARE(backend.editProfileRules(), QStringList({"foot", "steam_app_*"}));
+        QTRY_VERIFY(!picker->property("visible").toBool());
         QTRY_VERIFY(item(root, "rule_steam_app_*"));
         click(window, item(root, "rule_steam_app_*"));
+        QTRY_VERIFY(item(root, "rule_foot"));
+        click(window, item(root, "rule_foot"));
         QVERIFY(backend.editProfileRules().isEmpty());
 
         // 一覧を押すと編集対象だけが変わる。
         click(window, item(root, "profile_default"));
         QCOMPARE(backend.editProfileId(), QString("default"));
-        QVERIFY(!ruleBox->isVisible());
+        QVERIFY(!addApp->isVisible());
         QVERIFY(!item(root, "deleteProfileButton")->isVisible());
-        click(window, item(root, "profile_game-2"));
-        QCOMPARE(backend.editProfileId(), QString("game-2"));
+        click(window, item(root, "profile_profile-2"));
+        QCOMPARE(backend.editProfileId(), QString("profile-2"));
 
         // 自動切替がオフのときだけ「このプロファイルを使う」が出る。
         auto *useButton = item(root, "useProfileButton");
@@ -1403,11 +1456,10 @@ private slots:
         QVERIFY(!backend.autoSwitch());
         QVERIFY(useButton->isVisible());
         click(window, useButton);
-        QCOMPARE(backend.inUseProfileId(), QString("game-2"));
+        QCOMPARE(backend.inUseProfileId(), QString("profile-2"));
         QVERIFY(!useButton->isVisible());
 
         // 名前の欄で名前を変える。
-        auto *nameBox = item(root, "profileNameBox");
         QCOMPARE(nameBox->property("text").toString(), QString("Game 2"));
         click(window, nameBox);
         QTRY_VERIFY(item(nameBox, "input")->hasActiveFocus());
@@ -1459,11 +1511,22 @@ private slots:
         QCOMPARE(backend.profiles().size(), 1);
         QCOMPARE(title->property("text").toString(), QString("Default"));
 
-        // 2から4、タブで機器を切り替える。
+        // つながっておらず、設定も変えていない機器はタブに出ない。「ほかのデバイス」から選ぶとタブに出る。
         auto *dpiBox = item(root, "dpiBox");
         QVERIFY(dpiBox && !dpiBox->isVisible());
-        QTest::keyClick(window, Qt::Key_2);
-        QCOMPARE(backend.selectedDeviceId(), QString("viper-v3-pro"));
+        auto *otherMenu = window->findChild<QObject *>("otherDevicesMenu");
+        const auto pickOther = [&](const QString &deviceId) {
+            click(window, item(root, "otherDevicesButton"));
+            QTRY_VERIFY(otherMenu->property("opened").toBool());
+            QTRY_VERIFY(popupItem(otherMenu, "otherDevice_" + deviceId));
+            click(window, popupItem(otherMenu, "otherDevice_" + deviceId));
+            QCOMPARE(backend.selectedDeviceId(), deviceId);
+            QTRY_VERIFY(item(root, "device_" + deviceId));
+            QTRY_VERIFY(!otherMenu->property("visible").toBool());
+        };
+        QVERIFY(item(root, "device_tartarus-v2-pro"));
+        QVERIFY(!item(root, "device_viper-v3-pro"));
+        pickOther("viper-v3-pro");
         // マウスでは、DPIのステージを左の列で足し、押して有効にし、×で消す。
         QVERIFY(dpiBox->isVisible());
         click(window, dpiBox);
@@ -1484,8 +1547,7 @@ private slots:
         QCOMPARE(backend.dpiStage(), 0);
         click(window, item(item(root, "dpi_1600"), "remove"));
         QCOMPARE(backend.dpiStages(), (QVariantList{800}));
-        QTest::keyClick(window, Qt::Key_3);
-        QCOMPARE(backend.selectedDeviceId(), QString("naga-v3-pro"));
+        pickOther("naga-v3-pro");
         QCOMPARE(backend.selectedSidePlate(), QString("12"));
         QTRY_VERIFY(item(root, "plate_6"));
         // 機器がないので、付いているプレートは分からない。
@@ -1495,9 +1557,8 @@ private slots:
         QCOMPARE(backend.selectedSidePlate(), QString("6"));
         QCOMPARE(backend.controls().size(), 19);
 
-        // 4でキーボードを選ぶ。Fnとの組み合わせがあるキーは、右列にそのキーを出す。
-        QTest::keyClick(window, Qt::Key_4);
-        QCOMPARE(backend.selectedDeviceId(), QString("blackwidow-v4-75"));
+        // キーボードを選ぶ。Fnとの組み合わせがあるキーは、右列にそのキーを出す。
+        pickOther("blackwidow-v4-75");
         QCOMPARE(backend.controls().size(), 90);
         auto *fnAction = item(root, "fnAction");
         QVERIFY(fnAction);
@@ -1516,7 +1577,17 @@ private slots:
         click(window, item(root, "mode_default"));
         QCOMPARE(backend.remappedCount(), 0);
 
+        // 設定を変えた機器はタブに残り、変えていないキーボードは、ほかを選ぶとタブから消える。
         click(window, item(root, "device_tartarus-v2-pro"));
+        QCOMPARE(backend.selectedDeviceId(), QString("tartarus-v2-pro"));
+        QTRY_VERIFY(!item(root, "device_blackwidow-v4-75"));
+        QVERIFY(item(root, "otherDevicesButton")->isVisible());
+        // 数字は、タブの並びで機器を選ぶ。
+        QTest::keyClick(window, Qt::Key_3);
+        QCOMPARE(backend.selectedDeviceId(), QString("naga-v3-pro"));
+        QTest::keyClick(window, Qt::Key_4);
+        QCOMPARE(backend.selectedDeviceId(), QString("naga-v3-pro"));
+        QTest::keyClick(window, Qt::Key_1);
         QCOMPARE(backend.selectedDeviceId(), QString("tartarus-v2-pro"));
 
         // 機器がないので開始できず、理由を中央の知らせに出す。

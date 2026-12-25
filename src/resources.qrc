@@ -8,6 +8,7 @@
         <file alias="SegmentedPicker.qml">SegmentedPicker.qml</file>
         <file alias="StateDot.qml">StateDot.qml</file>
         <file alias="InputBox.qml">InputBox.qml</file>
+        <file alias="AppPicker.qml">AppPicker.qml</file>
         <file alias="ToggleSwitch.qml">ToggleSwitch.qml</file>
         <file alias="omapse.svg">../share/omapse.svg</file>
         <file alias="i18n/en.json">i18n/en.json</file>

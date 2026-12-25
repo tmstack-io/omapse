@@ -69,13 +69,24 @@ Backend::Backend(const QString &configPath, Mode mode, QObject *parent, const QS
 
     connect(&m_hyprland, &HyprlandWatcher::activeWindowChanged, this,
             [this](const QString &cls, const QString &) {
-                // 連動アプリの候補にするので、Omapse自身は覚えない。
-                if (!cls.isEmpty() && cls != QLatin1String("omapse"))
-                    m_lastAppClass = cls;
                 applyWindowSwitch(cls);
                 emit windowChanged();
             });
     connect(&m_hyprland, &HyprlandWatcher::connectionChanged, this, &Backend::windowChanged);
+    connect(&m_hyprland, &HyprlandWatcher::clientsReceived, this,
+            [this](const QList<QPair<QString, QString>> &clients) {
+                // 連動アプリの候補なので、同じアプリのウィンドウは1つにまとめ、Omapse自身は出さない。
+                QVariantList apps;
+                QStringList seen{QStringLiteral("omapse")};
+                for (const auto &[cls, title] : clients) {
+                    if (cls.isEmpty() || seen.contains(cls))
+                        continue;
+                    seen.append(cls);
+                    apps.append(QVariantMap{{"appClass", cls}, {"title", title}});
+                }
+                m_openApps = apps;
+                emit openAppsChanged();
+            });
 
     connect(&m_runner, &EvdevRunner::devicesChanged, this, [this] {
         emit stateChanged();
@@ -202,6 +213,7 @@ QString Backend::connectionState(const QString &deviceId) const {
 }
 
 QVariantList Backend::devices() const {
+    static const AppConfig defaults = AppConfig::makeDefault();
     QVariantList out;
     const RuntimeState runtime = runtimeState();
     const auto &detected = runtime.devices;
@@ -224,6 +236,9 @@ QVariantList Backend::devices() const {
         row.insert("remapping", runtime.running && dc.enabled && readable);
         row.insert("enabled", dc.enabled);
         row.insert("remappedCount", mapped);
+        // タブに出すのは、つながっているか、設定を変えたことがあるか、選んでいる機器。
+        row.insert("listed", detected.contains(spec.id) || spec.id == m_selectedDeviceId
+                                 || dc.toJson() != defaults.devices.value(spec.id).toJson());
         out.append(row);
     }
     return out;
@@ -501,9 +516,15 @@ void Backend::selectDevice(const QString &deviceId) {
 }
 
 void Backend::selectDeviceByIndex(int index) {
-    const auto &list = supportedDevices();
-    if (index >= 0 && index < list.size())
-        selectDevice(list[index].id);
+    // 番号は、タブに出ている機器の並びで数える。
+    const QVariantList rows = devices();
+    for (const QVariant &row : rows) {
+        const QVariantMap device = row.toMap();
+        if (device.value("listed").toBool() && index-- == 0) {
+            selectDevice(device.value("id").toString());
+            return;
+        }
+    }
 }
 
 void Backend::setDeviceEnabled(bool enabled) {
@@ -737,6 +758,10 @@ void Backend::renameProfile(const QString &profileId, const QString &newName) {
         persist();
         emit stateChanged();
     }
+}
+
+void Backend::refreshOpenApps() {
+    m_hyprland.queryClients();
 }
 
 void Backend::addProfileRule(const QString &profileId, const QString &rule) {

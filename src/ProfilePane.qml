@@ -11,7 +11,20 @@ Rectangle {
     signal resetRequested()
     signal deleteRequested()
 
-    function startNewProfile() { newProfileBox.startEditing() }
+    // 結び付けるアプリを選ぶ画面は、ウィンドウ全体に重ねるので呼び出し側で出す。
+    signal addAppRequested()
+
+    // 空いている番号の名前でプロファイルを作り、そのまま名前を打ち直せるようにする。
+    function startNewProfile() {
+        nameBox.stopEditing()
+        const names = backend.profiles.map(function(profile) { return profile.name })
+        let number = names.length + 1
+        while (names.indexOf(qsTr("Profile %1").arg(number)) >= 0)
+            ++number
+        backend.addProfile(qsTr("Profile %1").arg(number))
+        nameBox.startEditing()
+        nameBox.selectAll()
+    }
 
     readonly property color line: Qt.tint(theme.background, theme.light ? "#30000000" : "#30ffffff")
     readonly property color hover: Qt.tint(theme.background, theme.light ? "#14000000" : "#1cffffff")
@@ -28,6 +41,15 @@ Rectangle {
         function onStateChanged() { pane.syncName() }
     }
 
+    // 列を区切る見出し。
+    component Heading: Label {
+        Layout.fillWidth: true
+        font.pixelSize: 12
+        font.bold: true
+        elide: Text.ElideRight
+    }
+
+    // 見出しの下に並ぶ、設定ごとの名前。
     component SectionLabel: Label {
         Layout.fillWidth: true
         font.pixelSize: 11
@@ -46,19 +68,40 @@ Rectangle {
         anchors.margins: 14
         spacing: 10
 
-        SectionLabel { text: qsTr("Profiles") }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            Heading { text: qsTr("Profiles") }
+
+            ActionButton {
+                objectName: "newProfileButton"
+                implicitHeight: 24
+                text: qsTr("+ New")
+                onClicked: pane.startNewProfile()
+            }
+        }
 
         ListView {
             id: profileList
             objectName: "profileList"
             Layout.fillWidth: true
-            Layout.fillHeight: true
-            Layout.minimumHeight: 34
-            // 一覧は中身の高さまでにして、余った高さは機器の設定の上に空ける。
-            Layout.maximumHeight: contentHeight
+            // 5件までは全部を見せ、それより多ければ一覧の中でスクロールする。
+            Layout.preferredHeight: Math.min(contentHeight, 5 * 36 - 2)
             clip: true
             spacing: 2
+            boundsBehavior: Flickable.StopAtBounds
+            keyNavigationEnabled: false
+            highlightMoveDuration: 0
             model: backend.profiles
+            // 編集中のプロファイルが見えるところまで動かす。
+            currentIndex: {
+                for (let i = 0; i < backend.profiles.length; ++i) {
+                    if (backend.profiles[i].editing)
+                        return i
+                }
+                return -1
+            }
             delegate: Rectangle {
                 id: row
                 required property var modelData
@@ -111,224 +154,195 @@ Rectangle {
             }
         }
 
-        InputBox {
-            id: newProfileBox
-            objectName: "newProfileBox"
-            Layout.fillWidth: true
-            placeholder: qsTr("New profile name")
-            onAccepted: {
-                if (text.trim() !== "")
-                    backend.addProfile(text)
-                text = ""
-                stopEditing()
-            }
-            onCanceled: {
-                text = ""
-                stopEditing()
-            }
-        }
-
         Divider {}
 
-        SectionLabel { text: qsTr("Profile settings") }
-
-        InputBox {
-            id: nameBox
-            objectName: "profileNameBox"
-            Layout.fillWidth: true
-            placeholder: qsTr("Name")
-            onAccepted: stopEditing()
-            onFinished: {
-                if (text.trim() !== "" && text.trim() !== backend.editProfileName)
-                    backend.renameProfile(backend.editProfileId, text)
-                pane.syncName()
-            }
-            onCanceled: {
-                text = backend.editProfileName
-                stopEditing()
-            }
+        Heading {
+            objectName: "settingsHeading"
+            text: qsTr("Settings for “%1”").arg(backend.editProfileName)
         }
 
-        SectionLabel { text: qsTr("Apps that switch to this profile") }
-
-        Label {
+        // プロファイルごとの設定。高さが足りなければ、この中でスクロールする。下のボタンは常に見せる。
+        Flickable {
+            id: settings
             Layout.fillWidth: true
-            visible: backend.editProfileIsDefault
-            text: qsTr("Used when no other profile matches the focused app.")
-            wrapMode: Text.Wrap
-            font.pixelSize: 12
-            color: theme.colors.muted
-        }
+            Layout.fillHeight: true
+            contentHeight: settingsColumn.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            interactive: contentHeight > height
+            // 続きがあることが分かるよう、あふれている間はバーを出したままにする。
+            ScrollBar.vertical: ScrollBar { policy: settings.interactive ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff }
 
-        Flow {
-            Layout.fillWidth: true
-            visible: !backend.editProfileIsDefault && (backend.editProfileRules.length > 0 || suggestion.visible)
-            spacing: 6
+            ColumnLayout {
+                id: settingsColumn
+                width: settings.width - (settings.interactive ? 12 : 0)
+                spacing: 10
 
-            Repeater {
-                model: backend.editProfileRules
-                delegate: Rectangle {
-                    id: chip
-                    required property string modelData
-                    objectName: "rule_" + modelData
-                    width: Math.min(chipRow.implicitWidth + 16, parent.width)
-                    height: 24
-                    radius: Math.min(theme.radius, 12)
-                    color: chipMouse.containsMouse ? pane.hover : "transparent"
-                    border.width: 1
-                    border.color: pane.line
+                SectionLabel { text: qsTr("Name") }
 
-                    Row {
-                        id: chipRow
-                        anchors.centerIn: parent
-                        spacing: 6
-                        Label { text: chip.modelData; font.pixelSize: 12 }
-                        Label { text: "×"; font.pixelSize: 12; color: theme.colors.muted }
+                InputBox {
+                    id: nameBox
+                    objectName: "profileNameBox"
+                    Layout.fillWidth: true
+                    onAccepted: stopEditing()
+                    onFinished: {
+                        if (text.trim() !== "" && text.trim() !== backend.editProfileName)
+                            backend.renameProfile(backend.editProfileId, text)
+                        pane.syncName()
                     }
-
-                    MouseArea {
-                        id: chipMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: backend.removeProfileRule(backend.editProfileId, chip.modelData)
+                    onCanceled: {
+                        text = backend.editProfileName
+                        stopEditing()
                     }
                 }
-            }
 
-            // 直前に使っていたアプリを、1回押すだけで足せるようにする。
-            Rectangle {
-                id: suggestion
-                objectName: "ruleSuggestion"
-                visible: backend.lastAppClass !== "" && backend.editProfileRules.indexOf(backend.lastAppClass) < 0
-                width: Math.min(suggestionLabel.implicitWidth + 16, parent.width)
-                height: 24
-                radius: Math.min(theme.radius, 12)
-                color: suggestionMouse.containsMouse ? pane.hover : "transparent"
-                border.width: 1
-                border.color: theme.accent
+                SectionLabel { text: qsTr("Apps that switch to this profile") }
 
                 Label {
-                    id: suggestionLabel
-                    anchors.centerIn: parent
-                    text: qsTr("+ %1").arg(backend.lastAppClass)
+                    Layout.fillWidth: true
+                    text: backend.editProfileIsDefault ? qsTr("Used when no other profile matches the focused app.")
+                                                       : qsTr("This profile is used while one of its apps is focused.")
+                    wrapMode: Text.Wrap
                     font.pixelSize: 12
+                    color: theme.colors.muted
                 }
 
-                MouseArea {
-                    id: suggestionMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: backend.addProfileRule(backend.editProfileId, backend.lastAppClass)
-                }
-            }
-        }
+                // 結び付けたアプリ。押すと外す。
+                Flow {
+                    Layout.fillWidth: true
+                    visible: !backend.editProfileIsDefault && backend.editProfileRules.length > 0
+                    spacing: 6
 
-        InputBox {
-            id: ruleBox
-            objectName: "ruleBox"
-            Layout.fillWidth: true
-            visible: !backend.editProfileIsDefault
-            placeholder: qsTr("Window class, e.g. steam_app_*")
-            onAccepted: {
-                backend.addProfileRule(backend.editProfileId, text)
-                text = ""
-            }
-            onCanceled: {
-                text = ""
-                stopEditing()
-            }
-        }
+                    Repeater {
+                        model: backend.editProfileRules
+                        delegate: Rectangle {
+                            id: chip
+                            required property string modelData
+                            objectName: "rule_" + modelData
+                            width: Math.min(chipRow.implicitWidth + 16, parent.width)
+                            height: 24
+                            radius: Math.min(theme.radius, 12)
+                            color: chipMouse.containsMouse ? pane.hover : "transparent"
+                            border.width: 1
+                            border.color: pane.line
 
-        SectionLabel {
-            visible: backend.dpiMax > 0
-            text: qsTr("DPI stages")
-        }
-
-        Label {
-            Layout.fillWidth: true
-            visible: backend.dpiMax > 0 && backend.dpiStages.length === 0
-            text: qsTr("Taken from the mouse the first time this profile is used.")
-            wrapMode: Text.Wrap
-            font.pixelSize: 12
-            color: theme.colors.muted
-        }
-
-        // 押したステージが有効になる。×で消す。
-        Flow {
-            Layout.fillWidth: true
-            visible: backend.dpiMax > 0 && backend.dpiStages.length > 0
-            spacing: 6
-
-            Repeater {
-                model: backend.dpiStages
-                delegate: Rectangle {
-                    id: stageChip
-                    required property int modelData
-                    required property int index
-                    readonly property bool current: index === backend.dpiStage
-                    objectName: "dpi_" + modelData
-                    width: stageRow.implicitWidth + 16
-                    height: 24
-                    radius: Math.min(theme.radius, 12)
-                    color: current ? theme.accent : stageMouse.containsMouse ? pane.hover : "transparent"
-                    border.width: 1
-                    border.color: current ? theme.accent : pane.line
-
-                    MouseArea {
-                        id: stageMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: backend.selectDpiStage(stageChip.index)
-                    }
-
-                    Row {
-                        id: stageRow
-                        anchors.centerIn: parent
-                        spacing: 6
-
-                        Label {
-                            text: stageChip.modelData
-                            font.pixelSize: 12
-                            font.bold: stageChip.current
-                            color: stageChip.current ? theme.accentForeground : theme.foreground
-                        }
-
-                        Label {
-                            objectName: "remove"
-                            visible: backend.dpiStages.length > 1
-                            text: "×"
-                            font.pixelSize: 12
-                            color: stageChip.current ? theme.accentForeground : theme.colors.muted
+                            Row {
+                                id: chipRow
+                                anchors.centerIn: parent
+                                spacing: 6
+                                Label { text: chip.modelData; font.pixelSize: 12 }
+                                Label { text: "×"; font.pixelSize: 12; color: theme.colors.muted }
+                            }
 
                             MouseArea {
+                                id: chipMouse
                                 anchors.fill: parent
-                                anchors.margins: -5
+                                hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: backend.removeDpiStage(stageChip.index)
+                                onClicked: backend.removeProfileRule(backend.editProfileId, chip.modelData)
                             }
                         }
                     }
                 }
-            }
-        }
 
-        InputBox {
-            id: dpiBox
-            objectName: "dpiBox"
-            Layout.fillWidth: true
-            visible: backend.dpiMax > 0 && backend.dpiStages.length < 5
-            placeholder: qsTr("Add a DPI (%1–%2)").arg(100).arg(backend.dpiMax)
-            // 足せなかった値は、欄に残して見えるようにする。
-            onAccepted: {
-                if (backend.addDpiStage(parseInt(text)))
-                    text = ""
-            }
-            onCanceled: {
-                text = ""
-                stopEditing()
+                ActionButton {
+                    objectName: "addAppButton"
+                    Layout.fillWidth: true
+                    visible: !backend.editProfileIsDefault
+                    text: qsTr("+ Add an app")
+                    onClicked: pane.addAppRequested()
+                }
+
+                SectionLabel {
+                    visible: backend.dpiMax > 0
+                    text: qsTr("DPI stages")
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    visible: backend.dpiMax > 0 && backend.dpiStages.length === 0
+                    text: qsTr("Taken from the mouse the first time this profile is used.")
+                    wrapMode: Text.Wrap
+                    font.pixelSize: 12
+                    color: theme.colors.muted
+                }
+
+                // 押したステージが有効になる。×で消す。
+                Flow {
+                    Layout.fillWidth: true
+                    visible: backend.dpiMax > 0 && backend.dpiStages.length > 0
+                    spacing: 6
+
+                    Repeater {
+                        model: backend.dpiStages
+                        delegate: Rectangle {
+                            id: stageChip
+                            required property int modelData
+                            required property int index
+                            readonly property bool current: index === backend.dpiStage
+                            objectName: "dpi_" + modelData
+                            width: stageRow.implicitWidth + 16
+                            height: 24
+                            radius: Math.min(theme.radius, 12)
+                            color: current ? theme.accent : stageMouse.containsMouse ? pane.hover : "transparent"
+                            border.width: 1
+                            border.color: current ? theme.accent : pane.line
+
+                            MouseArea {
+                                id: stageMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: backend.selectDpiStage(stageChip.index)
+                            }
+
+                            Row {
+                                id: stageRow
+                                anchors.centerIn: parent
+                                spacing: 6
+
+                                Label {
+                                    text: stageChip.modelData
+                                    font.pixelSize: 12
+                                    font.bold: stageChip.current
+                                    color: stageChip.current ? theme.accentForeground : theme.foreground
+                                }
+
+                                Label {
+                                    objectName: "remove"
+                                    visible: backend.dpiStages.length > 1
+                                    text: "×"
+                                    font.pixelSize: 12
+                                    color: stageChip.current ? theme.accentForeground : theme.colors.muted
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        anchors.margins: -5
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: backend.removeDpiStage(stageChip.index)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                InputBox {
+                    id: dpiBox
+                    objectName: "dpiBox"
+                    Layout.fillWidth: true
+                    visible: backend.dpiMax > 0 && backend.dpiStages.length < 5
+                    placeholder: qsTr("Add a DPI (%1–%2)").arg(100).arg(backend.dpiMax)
+                    // 足せなかった値は、欄に残して見えるようにする。
+                    onAccepted: {
+                        if (backend.addDpiStage(parseInt(text)))
+                            text = ""
+                    }
+                    onCanceled: {
+                        text = ""
+                        stopEditing()
+                    }
+                }
             }
         }
 
@@ -364,11 +378,9 @@ Rectangle {
             }
         }
 
-        Item { Layout.fillHeight: true }
-
         Divider {}
 
-        SectionLabel { text: qsTr("Device") }
+        Heading { text: qsTr("Device") }
 
         RowLayout {
             Layout.fillWidth: true

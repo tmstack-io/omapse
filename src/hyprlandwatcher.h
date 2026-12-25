@@ -1,7 +1,9 @@
 #pragma once
 
+#include <QList>
 #include <QLocalSocket>
 #include <QObject>
+#include <QPair>
 #include <QProcess>
 #include <QString>
 #include <QTimer>
@@ -25,9 +27,13 @@ public:
     bool connected() const { return m_connected; }
 
     void refreshActiveWindow();
+    /// 開いているウィンドウを`hyprctl -j clients`で1回問い合わせる。結果はclientsReceivedで届く。
+    void queryClients();
 
 signals:
     void activeWindowChanged(const QString &windowClass, const QString &windowTitle);
+    /// 開いているウィンドウのクラスとタイトル。最近使った順。問い合わせに失敗したら空。
+    void clientsReceived(const QList<QPair<QString, QString>> &clients);
     void connectionChanged();
 
 private:
@@ -39,6 +45,8 @@ private:
     QLocalSocket m_socket;
     QProcess m_query;
     QTimer m_queryTimeout;
+    QProcess m_clientsQuery;
+    QTimer m_clientsTimeout;
     QTimer m_reconnect;
     QString m_windowClass;
     QString m_windowTitle;

@@ -21,6 +21,11 @@ ApplicationWindow {
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     // 文字やキーを入力している間は、1文字のショートカットを止める。
     readonly property bool typing: (activeFocusItem instanceof TextInput) || bindingEditor.capturing || confirm.opened
+                                   || appPicker.opened
+
+    // タブに出す機器と、「ほかのデバイス」にまとめる機器。
+    readonly property var listedDevices: backend.devices.filter(function(device) { return device.listed })
+    readonly property var otherDevices: backend.devices.filter(function(device) { return !device.listed })
 
     readonly property color line: Qt.tint(theme.background, theme.light ? "#30000000" : "#30ffffff")
     readonly property color surface: Qt.tint(theme.background, theme.light ? "#07000000" : "#0cffffff")
@@ -98,16 +103,38 @@ ApplicationWindow {
                 Layout.maximumHeight: 58
                 spacing: 0
 
-                Repeater {
-                    model: backend.devices
+                // 入りきらないときは、横にスクロールする。
+                ListView {
+                    id: deviceTabs
+                    objectName: "deviceTabs"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: contentWidth
+                    Layout.maximumWidth: contentWidth
+                    orientation: ListView.Horizontal
+                    boundsBehavior: Flickable.StopAtBounds
+                    clip: true
+                    // タブの幅はまちまちなので、見えていない分も作って全体の幅を測る。
+                    cacheBuffer: 4000
+                    keyNavigationEnabled: false
+                    highlightMoveDuration: 0
+                    model: win.listedDevices
+                    // 選んだ機器のタブが見えるところまで動かす。
+                    currentIndex: {
+                        for (let i = 0; i < win.listedDevices.length; ++i) {
+                            if (win.listedDevices[i].id === backend.selectedDeviceId)
+                                return i
+                        }
+                        return -1
+                    }
                     delegate: Rectangle {
                         id: tab
                         required property var modelData
                         objectName: "device_" + modelData.id
                         readonly property bool selected: backend.selectedDeviceId === modelData.id
 
-                        Layout.fillHeight: true
-                        Layout.preferredWidth: tabContent.implicitWidth + 36
+                        width: tabContent.implicitWidth + 36
+                        height: ListView.view.height
                         color: selected ? win.surface : tabMouse.containsMouse ? win.hover : "transparent"
 
                         RowLayout {
@@ -149,6 +176,74 @@ ApplicationWindow {
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: backend.selectDevice(tab.modelData.id)
+                        }
+                    }
+                }
+
+                // つながっておらず、設定も変えていない機器。選ぶとタブに出る。
+                ActionButton {
+                    id: otherDevicesButton
+                    objectName: "otherDevicesButton"
+                    Layout.leftMargin: 10
+                    visible: win.otherDevices.length > 0
+                    text: qsTr("Other devices") + "  ▼"
+                    onClicked: otherDevicesMenu.opened ? otherDevicesMenu.close() : otherDevicesMenu.open()
+
+                    Popup {
+                        id: otherDevicesMenu
+                        objectName: "otherDevicesMenu"
+                        x: win.rightToLeft ? parent.width - width : 0
+                        y: parent.height + 4
+                        margins: 8
+                        padding: 6
+                        focus: true
+                        // ボタンを押して閉じたときに、同じ押下でもう一度開かないようにする。
+                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+                        background: Rectangle {
+                            color: theme.background
+                            border.color: win.line
+                            radius: theme.radius
+                        }
+
+                        ListView {
+                            implicitWidth: 260
+                            implicitHeight: Math.min(contentHeight, 9 * 36 - 2)
+                            clip: true
+                            spacing: 2
+                            boundsBehavior: Flickable.StopAtBounds
+                            LayoutMirroring.enabled: win.rightToLeft
+                            LayoutMirroring.childrenInherit: true
+                            model: win.otherDevices
+                            delegate: Rectangle {
+                                id: otherDevice
+                                required property var modelData
+                                objectName: "otherDevice_" + modelData.id
+                                width: ListView.view.width
+                                height: 34
+                                radius: Math.min(4, theme.radius)
+                                color: otherMouse.containsMouse ? win.hover : "transparent"
+
+                                Label {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 10
+                                    anchors.rightMargin: 10
+                                    text: otherDevice.modelData.name
+                                    font.pixelSize: 13
+                                    verticalAlignment: Text.AlignVCenter
+                                    elide: Text.ElideRight
+                                }
+
+                                MouseArea {
+                                    id: otherMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        otherDevicesMenu.close()
+                                        backend.selectDevice(otherDevice.modelData.id)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -199,6 +294,7 @@ ApplicationWindow {
                                                   qsTr("Reset"), function() { backend.resetProfileBindings() })
                     onDeleteRequested: confirm.ask(qsTr("Delete the profile “%1”?").arg(backend.editProfileName),
                                                    qsTr("Delete"), function() { backend.deleteProfile(backend.editProfileId) })
+                    onAddAppRequested: appPicker.open()
                 }
 
                 Rectangle {
@@ -496,6 +592,14 @@ ApplicationWindow {
                 }
             }
         }
+    }
+
+    AppPicker {
+        id: appPicker
+        objectName: "appPicker"
+        taken: backend.editProfileRules
+        rightToLeft: win.rightToLeft
+        onPicked: function(appClass) { backend.addProfileRule(backend.editProfileId, appClass) }
     }
 
     // ショートカットの一覧。

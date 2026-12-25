@@ -48,7 +48,7 @@ class Backend : public QObject {
 
     Q_PROPERTY(QString activeWindowClass READ activeWindowClass NOTIFY windowChanged)
     Q_PROPERTY(bool hyprlandConnected READ hyprlandConnected NOTIFY windowChanged)
-    Q_PROPERTY(QString lastAppClass READ lastAppClass NOTIFY windowChanged)
+    Q_PROPERTY(QVariantList openApps READ openApps NOTIFY openAppsChanged)
 
     Q_PROPERTY(bool remapperRunning READ remapperRunning NOTIFY engineChanged)
     Q_PROPERTY(QStringList problems READ problems NOTIFY engineChanged)
@@ -102,8 +102,8 @@ public:
 
     QString activeWindowClass() const { return m_hyprland.windowClass(); }
     bool hyprlandConnected() const { return m_hyprland.connected(); }
-    /// 最後にフォーカスした、Omapse以外のアプリのウィンドウクラス。
-    QString lastAppClass() const { return m_lastAppClass; }
+    /// 開いているアプリ。最近使った順で、各要素はappClassとtitleを持つ。refreshOpenApps()で取り直す。
+    QVariantList openApps() const { return m_openApps; }
 
     bool remapperRunning() const;
     bool permissionOk() const;
@@ -134,6 +134,8 @@ public:
     /// 自動切替がオフのときに使うプロファイルを選ぶ。
     Q_INVOKABLE void useProfile(const QString &profileId);
     Q_INVOKABLE QString addProfile(const QString &name, const QString &appRule = {});
+    /// 開いているアプリをHyprlandに問い合わせる。結果はopenAppsに入る。
+    Q_INVOKABLE void refreshOpenApps();
     Q_INVOKABLE void renameProfile(const QString &profileId, const QString &newName);
     /// 連動するアプリ（ウィンドウクラスのパターン）を足す。
     Q_INVOKABLE void addProfileRule(const QString &profileId, const QString &rule);
@@ -173,6 +175,7 @@ public:
 signals:
     void stateChanged();
     void windowChanged();
+    void openAppsChanged();
     void engineChanged();
     void activityChanged();
     /// 機器の入力が押されたか離された。
@@ -206,7 +209,7 @@ private:
     QString m_activeControlId;
     QMap<QString, QString> m_effectiveProfiles; // deviceId -> 使用中のプロファイル
     QMap<QString, QString> m_editProfiles;      // deviceId -> 編集中のプロファイル
-    QString m_lastAppClass;
+    QVariantList m_openApps;
     QString m_configReadError;
     QString m_configSaveError;
     QString m_daemonError;

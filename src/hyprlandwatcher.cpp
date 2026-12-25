@@ -1,5 +1,6 @@
 #include "hyprlandwatcher.h"
 
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStandardPaths>
@@ -35,6 +36,34 @@ HyprlandWatcher::HyprlandWatcher(QObject *parent, const QString &hyprctl, const 
             m_queryAgain = false;
             refreshActiveWindow();
         }
+    });
+
+    m_clientsTimeout.setSingleShot(true);
+    m_clientsTimeout.setInterval(500);
+    connect(&m_clientsTimeout, &QTimer::timeout, &m_clientsQuery, &QProcess::kill);
+    connect(&m_clientsQuery, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        // 起動できなかったときはfinishedが届かないので、ここで空の結果を返す。
+        if (error != QProcess::FailedToStart)
+            return;
+        m_clientsTimeout.stop();
+        emit clientsReceived({});
+    });
+    connect(&m_clientsQuery, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
+        m_clientsTimeout.stop();
+        QList<QJsonObject> windows;
+        if (code == 0 && status == QProcess::NormalExit) {
+            const QJsonArray array = QJsonDocument::fromJson(m_clientsQuery.readAllStandardOutput()).array();
+            for (const auto &value : array)
+                windows.append(value.toObject());
+        }
+        // focusHistoryIDは、最近使ったウィンドウほど小さい。
+        std::stable_sort(windows.begin(), windows.end(), [](const QJsonObject &a, const QJsonObject &b) {
+            return a.value("focusHistoryID").toInt() < b.value("focusHistoryID").toInt();
+        });
+        QList<QPair<QString, QString>> clients;
+        for (const auto &window : std::as_const(windows))
+            clients.append({window.value("class").toString(), window.value("title").toString()});
+        emit clientsReceived(clients);
     });
 
     connect(&m_socket, &QLocalSocket::readyRead, this, [this] {
@@ -82,10 +111,25 @@ HyprlandWatcher::HyprlandWatcher(QObject *parent, const QString &hyprctl, const 
 HyprlandWatcher::~HyprlandWatcher() {
     m_socket.disconnect();
     m_query.disconnect();
-    if (m_query.state() != QProcess::NotRunning) {
-        m_query.kill();
-        m_query.waitForFinished(1000);
+    m_clientsQuery.disconnect();
+    for (QProcess *process : {&m_query, &m_clientsQuery}) {
+        if (process->state() != QProcess::NotRunning) {
+            process->kill();
+            process->waitForFinished(1000);
+        }
     }
+}
+
+void HyprlandWatcher::queryClients() {
+    if (m_hyprctl.isEmpty()) {
+        emit clientsReceived({});
+        return;
+    }
+    // 問い合わせの最中なら、その結果を待つ。
+    if (m_clientsQuery.state() != QProcess::NotRunning)
+        return;
+    m_clientsQuery.start(m_hyprctl, {"-j", "clients"});
+    m_clientsTimeout.start();
 }
 
 void HyprlandWatcher::refreshActiveWindow() {

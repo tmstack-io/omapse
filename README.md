@@ -26,7 +26,8 @@ These are the connections that were tested: the Tartarus and the BlackWidow by c
 - Visual click-to-bind device layouts following your live Omarchy theme (light/dark, palette, and Hyprland corner radius) and display language (`en`, `ja`, `da`)
 - Key & shortcut remapping with live shortcut capture, modifier toggles, mouse buttons, media keys, and per-button disable
 - Up to five DPI stages per mouse profile, switched from the window or by any button bound to Next DPI, DPI +, or DPI −
-- Per-device profiles with event-driven **Hyprland active-window auto-switching** (via Hyprland's IPC event socket). Each profile lists the apps that switch to it; the app you last used is offered with one click
+- Per-device profiles with event-driven **Hyprland active-window auto-switching** (via Hyprland's IPC event socket). Each profile lists the apps that switch to it, picked from the apps that are open or entered as a window class (`*` matches any text)
+- A tab for each device that is connected or has settings of its own; the other supported devices are under **Other devices**
 - Editing a profile never changes the one in use: the list picks what you edit, and the focused app (or "Use this profile" with auto-switching off) picks what the remapper uses
 - Linux `evdev` + `uinput` remapper engine with stuck-key protection on mid-hold profile switches
 - Independent of what is stored on the device: see [How Remapping Works](#how-remapping-works)
@@ -57,7 +58,7 @@ git pull
 
 | Key | Action |
 |---|---|
-| `1` – `4` | Switch between Tartarus V2 Pro, Viper V3 Pro, Naga V3 Pro, and BlackWidow V4 75% |
+| `1` – `4` | Switch between the device tabs, in the order they are shown |
 | `M` | Cycle Tartarus thumbstick mode (`4-Way` → `8-Way` → `Analog`) |
 | `N` | Create a new profile |
 | `R` | Record a key or a shortcut for the selected button |
