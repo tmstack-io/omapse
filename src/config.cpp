@@ -74,6 +74,13 @@ BindingAction BindingAction::fromJson(const QJsonObject &obj) {
     return action;
 }
 
+bool Profile::isHypershiftButton(const ControlSpec &ctrl) const {
+    const BindingAction action = bindings.value(ctrl.id);
+    if (action.kind == ActionKind::KeyCombo)
+        return action.key == QLatin1String("HYPERSHIFT");
+    return action.kind == ActionKind::Default && ctrl.defaultOutput == kCodeHypershift;
+}
+
 bool Profile::matchesWindow(const QString &windowClass) const {
     if (windowClass.isEmpty() || appRules.isEmpty())
         return false;
@@ -125,6 +132,13 @@ QJsonObject Profile::toJson() const {
             map.insert(it.key(), it.value().toJson());
     }
     obj.insert("bindings", map);
+    QJsonObject shifted;
+    for (auto it = hypershiftBindings.constBegin(); it != hypershiftBindings.constEnd(); ++it) {
+        if (it.value().kind != ActionKind::Default)
+            shifted.insert(it.key(), it.value().toJson());
+    }
+    if (!shifted.isEmpty())
+        obj.insert("hypershiftBindings", shifted);
     return obj;
 }
 
@@ -155,6 +169,12 @@ Profile Profile::fromJson(const QJsonObject &obj) {
         const BindingAction action = BindingAction::fromJson(it.value().toObject());
         if (action.kind != ActionKind::Default)
             profile.bindings.insert(it.key(), action);
+    }
+    const QJsonObject shifted = obj.value("hypershiftBindings").toObject();
+    for (auto it = shifted.constBegin(); it != shifted.constEnd(); ++it) {
+        const BindingAction action = BindingAction::fromJson(it.value().toObject());
+        if (action.kind != ActionKind::Default)
+            profile.hypershiftBindings.insert(it.key(), action);
     }
     return profile;
 }

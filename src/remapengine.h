@@ -5,6 +5,7 @@
 
 #include <QHash>
 #include <QList>
+#include <QSet>
 
 #include <cstdint>
 
@@ -24,7 +25,8 @@ struct OutputEvent {
 // 入出力は持たない。押されている入力と、そのとき出したキーを覚えておくので、
 // 押している途中でプロファイルが切り替わっても、離したときには押したときと同じ
 // キーを離す。スティックの軸は、4方向と8方向のモードで向きごとのキーに変える。
-// Fnキーを持つ機器では、割り当てのないFnを押している間、機器の定義にある組み合わせのキーを出す。
+// Hypershiftのボタンを押している間は、プロファイルのHypershiftレイヤーの割り当てを使う。そこに割り当てのない入力は、
+// 機器の定義にある組み合わせのキー（hypershiftOutput）か、標準レイヤーと同じ動作になる。レイヤーは押した時点で決める。
 class RemapEngine {
 public:
     explicit RemapEngine(const DeviceSpec *spec = nullptr);
@@ -50,6 +52,9 @@ private:
         QList<uint16_t> codes;
     };
 
+    bool hypershiftActive() const { return !m_hypershiftHeld.isEmpty(); }
+    BindingAction activeBinding(const QString &controlId) const;
+    bool usesBuiltInCombo(const ControlSpec &ctrl) const;
     QList<uint16_t> resolveControlCodes(const QString &controlId) const;
     uint32_t deviceActionFor(const QString &controlId) const;
     bool wheelReplaced(const ControlSpec &ctrl) const;
@@ -61,7 +66,7 @@ private:
     Profile m_profile;
     QString m_sidePlate;
     QHash<uint32_t, HeldTranslation> m_held;
-    bool m_fnHeld = false; // 割り当てのないFnを押している間だけtrue
+    QSet<uint32_t> m_hypershiftHeld; // 押している最中の、Hypershiftのボタンの入力コード
 
     // スティックの状態。
     int32_t m_stickX = 0;

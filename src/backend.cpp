@@ -377,12 +377,21 @@ QVariantList Backend::controls() const {
     const QString stickMode = activeStickMode();
 
     for (const auto &ctrl : controlsForVariant(*spec, dc.sidePlate, stickMode)) {
-        const BindingAction action = prof ? prof->bindings.value(ctrl.id) : BindingAction{};
+        // Hypershiftレイヤーでは、Hypershiftのボタン自身は変えられない。
+        const bool locked = m_hypershiftLayer && prof && prof->isHypershiftButton(ctrl);
+        const BindingAction action = !prof || locked ? BindingAction{}
+                                     : m_hypershiftLayer ? prof->hypershiftBindings.value(ctrl.id)
+                                                         : prof->bindings.value(ctrl.id);
+        // 割り当てがないときに出すもの。Hypershiftレイヤーでは、組み込みの組み合わせか、標準レイヤーの動作。
+        const QString fallback = m_hypershiftLayer ? hypershiftFallbackText(prof, ctrl) : ctrl.defaultLabel;
         QVariantMap row;
         row.insert("id", ctrl.id);
         row.insert("label", ctrl.label);
-        row.insert("defaultLabel", ctrl.defaultLabel);
+        row.insert("defaultLabel", fallback);
         row.insert("group", ctrl.group);
+        row.insert("locked", locked);
+        // Hypershiftレイヤーに割り当てがなく、ほかで決まる動作を表示している入力。
+        row.insert("inherited", m_hypershiftLayer && !locked && action.kind == ActionKind::Default);
         row.insert("x", ctrl.x);
         row.insert("y", ctrl.y);
         row.insert("w", ctrl.w);
@@ -393,7 +402,7 @@ QVariantList Backend::controls() const {
             (prof && prof->analogStick == "right") ? tr("Right Stick") : tr("Left Stick");
         row.insert("bindingText", ctrl.group == "analog"
                                       ? analogLabel
-                                      : (action.kind == ActionKind::Default ? ctrl.defaultLabel : action.displayText(m_keyLabels)));
+                                      : (action.kind == ActionKind::Default ? fallback : action.displayText(m_keyLabels)));
         row.insert("modifiers", action.modifiers);
         row.insert("key", action.key);
         out.append(row);
@@ -410,31 +419,68 @@ QVariantMap Backend::selectedControl() const {
         return {};
     const auto dc = m_config.devices.value(m_selectedDeviceId);
     const Profile *prof = dc.findProfile(editProfileId());
-    const BindingAction action = prof ? prof->bindings.value(ctrl->id) : BindingAction{};
+    const bool locked = m_hypershiftLayer && prof && prof->isHypershiftButton(*ctrl);
+    const BindingAction action = !prof || locked ? BindingAction{}
+                                 : m_hypershiftLayer ? prof->hypershiftBindings.value(ctrl->id)
+                                                     : prof->bindings.value(ctrl->id);
+    const QString fallback = m_hypershiftLayer ? hypershiftFallbackText(prof, *ctrl) : ctrl->defaultLabel;
 
     QVariantMap map;
     map.insert("id", ctrl->id);
     map.insert("label", ctrl->label);
-    map.insert("defaultLabel", ctrl->defaultLabel);
+    map.insert("defaultLabel", fallback);
     map.insert("group", ctrl->group);
+    map.insert("locked", locked);
     map.insert("kind", actionKindToString(action.kind));
     map.insert("modifiers", action.modifiers);
     map.insert("key", action.key);
-    map.insert("bindingText",
-               action.kind == ActionKind::Default ? ctrl->defaultLabel : action.displayText(m_keyLabels));
-    // Fnを押している間に出るキー。組み合わせを持たない入力では空。
-    const KeyToken *fnKey = ctrl->fnOutput != 0 ? findKeyByEvdevCode(ctrl->fnOutput) : nullptr;
-    map.insert("fnLabel", fnKey ? fnKey->label : QString());
+    map.insert("bindingText", action.kind == ActionKind::Default ? fallback : action.displayText(m_keyLabels));
+    // 標準レイヤーの表示に添える、Hypershiftを押している間に出るもの。標準レイヤーと同じ入力では空。
+    QString shiftedText;
+    if (!m_hypershiftLayer && prof && !prof->isHypershiftButton(*ctrl)) {
+        const BindingAction shifted = prof->hypershiftBindings.value(ctrl->id);
+        if (shifted.kind != ActionKind::Default)
+            shiftedText = shifted.displayText(m_keyLabels);
+        else if (ctrl->hypershiftOutput != 0)
+            shiftedText = hypershiftFallbackText(prof, *ctrl);
+    }
+    map.insert("hypershiftText", shiftedText);
     return map;
+}
+
+// Hypershiftレイヤーに割り当てのない入力が、Hypershiftを押している間に出すものの表示。
+// 機器に組み込みの組み合わせがあればそのキー、なければ標準レイヤーで出すもの。
+QString Backend::hypershiftFallbackText(const Profile *profile, const ControlSpec &ctrl) const {
+    if (const KeyToken *key = ctrl.hypershiftOutput != 0 ? findKeyByEvdevCode(ctrl.hypershiftOutput) : nullptr)
+        return key->label;
+    const BindingAction action = profile ? profile->bindings.value(ctrl.id) : BindingAction{};
+    return action.kind == ActionKind::Default ? ctrl.defaultLabel : action.displayText(m_keyLabels);
+}
+
+bool Backend::hasHypershiftButton() const {
+    const auto *spec = findDeviceSpec(m_selectedDeviceId);
+    const auto dc = m_config.devices.value(m_selectedDeviceId);
+    const Profile *prof = dc.findProfile(editProfileId());
+    if (!spec || !prof)
+        return false;
+    for (const auto &ctrl : controlsForVariant(*spec, dc.sidePlate, activeStickMode())) {
+        if (prof->isHypershiftButton(ctrl))
+            return true;
+    }
+    return false;
 }
 
 QVariantList Backend::keyOptions() const {
     QVariantList out;
     QVariantList shiftedRows;
     const bool hasDpi = dpiMax() > 0;
+    const auto *spec = findDeviceSpec(m_selectedDeviceId);
+    const ControlSpec *selected = spec ? findControl(*spec, m_selectedControlId) : nullptr;
+    // Hypershiftは、標準レイヤーの、押している間を検出できる入力にだけ割り当てられる。
+    const bool hypershiftAllowed = !m_hypershiftLayer && selected && controlCanBeHeld(*selected);
     for (const auto &tok : knownKeyTokens()) {
         // DPIを切り替える動作は、切り替えられる機器でだけ選べる。
-        if (tok.evdevCode > 0xFFFF && !hasDpi)
+        if (tok.evdevCode == kCodeHypershift ? !hypershiftAllowed : (tok.evdevCode > 0xFFFF && !hasDpi))
             continue;
         // 文字を出すキーの並びが終わったら、Shiftを押しながら出る文字を続ける。
         if (!tok.character && !shiftedRows.isEmpty()) {
@@ -526,6 +572,10 @@ int Backend::remappedCount() const {
         if (a.kind != ActionKind::Default)
             ++count;
     }
+    for (const auto &a : prof->hypershiftBindings) {
+        if (a.kind != ActionKind::Default)
+            ++count;
+    }
     return count;
 }
 
@@ -534,6 +584,7 @@ void Backend::selectDevice(const QString &deviceId) {
         return;
     m_selectedDeviceId = deviceId;
     m_selectedControlId.clear();
+    m_hypershiftLayer = false;
     ensureValidSelection();
     emit stateChanged();
 }
@@ -845,34 +896,56 @@ void Backend::selectControl(const QString &controlId) {
     emit stateChanged();
 }
 
-void Backend::setBindingDefault() {
-    auto &dc = m_config.devices[m_selectedDeviceId];
-    Profile *p = dc.findProfile(editProfileId());
-    if (!p || m_selectedControlId.isEmpty())
+void Backend::setHypershiftLayer(bool hypershift) {
+    if (m_hypershiftLayer == hypershift)
         return;
-    p->bindings.remove(m_selectedControlId);
+    m_hypershiftLayer = hypershift;
+    emit stateChanged();
+}
+
+// 選んでいる入力の割り当てを書く先。表示中のレイヤーの割り当て。入力を選んでいないときと、
+// Hypershiftレイヤーで変えられない入力（Hypershiftのボタン自身）ではnullptr。
+QMap<QString, BindingAction> *Backend::editBindings(const ControlSpec **control) {
+    const auto *spec = findDeviceSpec(m_selectedDeviceId);
+    const ControlSpec *ctrl = spec ? findControl(*spec, m_selectedControlId) : nullptr;
+    Profile *p = m_config.devices[m_selectedDeviceId].findProfile(editProfileId());
+    if (!p || !ctrl || (m_hypershiftLayer && p->isHypershiftButton(*ctrl)))
+        return nullptr;
+    if (control)
+        *control = ctrl;
+    return m_hypershiftLayer ? &p->hypershiftBindings : &p->bindings;
+}
+
+void Backend::setBindingDefault() {
+    auto *bindings = editBindings();
+    if (!bindings)
+        return;
+    bindings->remove(m_selectedControlId);
     persist();
     pushRunnerConfig();
     emit stateChanged();
 }
 
 void Backend::setBindingDisabled() {
-    auto &dc = m_config.devices[m_selectedDeviceId];
-    Profile *p = dc.findProfile(editProfileId());
-    if (!p || m_selectedControlId.isEmpty())
+    auto *bindings = editBindings();
+    if (!bindings)
         return;
     BindingAction action;
     action.kind = ActionKind::Disabled;
-    p->bindings.insert(m_selectedControlId, action);
+    bindings->insert(m_selectedControlId, action);
     persist();
     pushRunnerConfig();
     emit stateChanged();
 }
 
 void Backend::setBindingKeyCombo(const QStringList &modifiers, const QString &keyToken) {
-    auto &dc = m_config.devices[m_selectedDeviceId];
-    Profile *p = dc.findProfile(editProfileId());
-    if (!p || m_selectedControlId.isEmpty())
+    const ControlSpec *ctrl = nullptr;
+    auto *bindings = editBindings(&ctrl);
+    if (!bindings)
+        return;
+    const KeyToken *token = findKeyByToken(keyToken);
+    const bool hypershift = token && token->evdevCode == kCodeHypershift;
+    if (hypershift && (m_hypershiftLayer || !controlCanBeHeld(*ctrl)))
         return;
     BindingAction action;
     action.kind = ActionKind::KeyCombo;
@@ -881,12 +954,15 @@ void Backend::setBindingKeyCombo(const QStringList &modifiers, const QString &ke
             action.modifiers.append(mod);
     }
     action.key = keyToken;
-    // DPIを切り替える動作は、修飾キーと組み合わせない。
-    if (const KeyToken *token = findKeyByToken(keyToken); token && token->evdevCode > 0xFFFF)
+    // DPIの切り替えとHypershiftは、修飾キーと組み合わせない。
+    if (token && token->evdevCode > 0xFFFF)
         action.modifiers.clear();
     if (action.modifiers.isEmpty() && action.key.isEmpty())
         return;
-    p->bindings.insert(m_selectedControlId, action);
+    bindings->insert(m_selectedControlId, action);
+    // Hypershiftのボタンにした入力は、Hypershiftレイヤーの割り当てを持てない。
+    if (hypershift)
+        m_config.devices[m_selectedDeviceId].findProfile(editProfileId())->hypershiftBindings.remove(m_selectedControlId);
     persist();
     pushRunnerConfig();
     emit stateChanged();
@@ -927,6 +1003,7 @@ void Backend::resetProfileBindings() {
     if (!p)
         return;
     p->bindings.clear();
+    p->hypershiftBindings.clear();
     persist();
     pushRunnerConfig();
     emit stateChanged();

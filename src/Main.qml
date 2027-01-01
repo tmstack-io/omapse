@@ -85,6 +85,7 @@ ApplicationWindow {
     Shortcut { sequence: "N"; enabled: !win.typing; onActivated: profilePane.startNewProfile() }
     Shortcut { sequence: "M"; enabled: !win.typing && backend.availableStickModes.length > 0; onActivated: backend.cycleStickMode() }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: bindingEditor.toggleCapture() }
+    Shortcut { sequence: "H"; enabled: !win.typing; onActivated: backend.setHypershiftLayer(!backend.hypershiftLayer) }
 
     Item {
         id: content
@@ -426,6 +427,37 @@ ApplicationWindow {
                         }
                     }
 
+                    // 図と編集欄で扱うレイヤー。
+                    GridLayout {
+                        columns: 2
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 18
+                        Layout.rightMargin: 18
+                        columnSpacing: 12
+
+                        SegmentedPicker {
+                            namePrefix: "layer_"
+                            current: backend.hypershiftLayer ? "hypershift" : "standard"
+                            options: [
+                                { value: "standard", label: qsTr("Standard") },
+                                { value: "hypershift", label: "Hypershift" }
+                            ]
+                            onPicked: function(value) { backend.setHypershiftLayer(value === "hypershift") }
+                        }
+
+                        Label {
+                            objectName: "layerNote"
+                            Layout.fillWidth: true
+                            visible: backend.hypershiftLayer
+                            text: backend.hasHypershiftButton
+                                  ? qsTr("These bindings apply while a Hypershift button is held.")
+                                  : qsTr("No button is Hypershift. Assign Hypershift to a button in the Standard layer first.")
+                            font.pixelSize: 12
+                            color: backend.hasHypershiftButton ? theme.colors.muted : theme.foreground
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
                     DeviceCanvas {
                         id: deviceCanvas
                         objectName: "deviceCanvas"
@@ -505,6 +537,7 @@ ApplicationWindow {
                     control: backend.selectedControl
                     keyOptions: backend.keyOptions
                     analogStick: backend.activeAnalogStick
+                    hypershiftLayer: backend.hypershiftLayer
                     onSetDefaultRequested: backend.setBindingDefault()
                     onSetDisabledRequested: backend.setBindingDisabled()
                     onSetComboRequested: function(mods, tok) { backend.setBindingKeyCombo(mods, tok) }
@@ -625,6 +658,7 @@ ApplicationWindow {
             Repeater {
                 model: [
                     { keys: "1 – 4", action: qsTr("Switch device") },
+                    { keys: "H", action: qsTr("Switch between the Standard and Hypershift layers") },
                     { keys: "M", action: qsTr("Cycle thumbstick mode") },
                     { keys: "N", action: qsTr("Create a new profile") },
                     { keys: "R", action: qsTr("Record a key or a shortcut") },

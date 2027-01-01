@@ -122,6 +122,8 @@ DeviceSpec makeViperV3Pro() {
     // 底面のボタン。ドライバーモードでは通知でしか届かない。通常モードと同じく、既定でDPIのステージを切り替える。
     spec.controls.append(
         {"dpi", "Bottom", "Next DPI", "top", kCodeVendorButton + 0x52, "", "", 0.43, 0.72, 0.14, 0.12, kCodeDpiNext});
+    // 底面のボタンは、押下と解放の通知が同時に届く。
+    spec.controls.last().tapOnly = true;
 
     return spec;
 }
@@ -163,7 +165,9 @@ DeviceSpec makeNagaV3Pro() {
     spec.controls.append({"edge_2", "Edge 2", "DPI −", "top", kCodeVendorButton + 0x21, "", "", 0.005, 0.235, 0.072,
                           0.115, kCodeDpiDown});
     // 右側面と底面。
-    spec.controls.append({"right_side", "R-Side", "—", "top", kCodeVendorButton + 0x59, "", "", 0.413, 0.17, 0.072, 0.13});
+    // 右側面のボタンは、工場出荷時の本体でもHypershift。
+    spec.controls.append({"right_side", "R-Side", "Hypershift", "top", kCodeVendorButton + 0x59, "", "", 0.413, 0.17,
+                          0.072, 0.13, kCodeHypershift});
     spec.controls.append({"bottom", "Bottom", "—", "top", kCodeVendorButton + 0x50, "", "", 0.180, 0.80, 0.130, 0.10});
 
     // サイドプレート: 2ボタン（図の右半分）。
@@ -205,7 +209,6 @@ DeviceSpec makeBlackWidowV4_75() {
     spec.nameMatches = {"blackwidow v4 75%"};
     spec.configInterface = 3;
     spec.reportInterface = 1;
-    spec.fnCode = kCodeVendorButton + 0x01;
 
     // 日本語配列の個体で測った、スイッチの並び。幅はキー1個分を1とする。codeが0の要素は、その幅の隙間。
     // ドライバーモードでは、本体メモリの割り当てに関係なくこのキーが届く。
@@ -215,7 +218,7 @@ DeviceSpec makeBlackWidowV4_75() {
         uint32_t code;
         double width;
         uint32_t defaultOutput;
-        uint32_t fnOutput;
+        uint32_t hypershiftOutput; // 通常モードの本体が、Fnとの組み合わせで出すキー
         const char *defaultLabel = nullptr; // 既定の動作の表示。nullptrならlabelと同じ
     };
     const QList<QList<Key>> rows = {
@@ -305,7 +308,7 @@ DeviceSpec makeBlackWidowV4_75() {
          {"key_rightshift", "Shift", KEY_RIGHTSHIFT, 1, 0, 0},
          {"key_up", "↑", KEY_UP, 1, 0, 0},
          {"key_insert", "Ins", KEY_INSERT, 1, 0, KEY_NUMLOCK}},
-        // Fnは通知でしか届かない。
+        // Fnは通知でしか届かない。通常モードの本体と同じく、既定でHypershiftにする。
         {{"key_leftctrl", "Ctrl", KEY_LEFTCTRL, 1.25, 0, 0},
          {"key_leftmeta", "Super", KEY_LEFTMETA, 1.25, 0, 0},
          {"key_leftalt", "Alt", KEY_LEFTALT, 1.25, 0, 0},
@@ -314,7 +317,7 @@ DeviceSpec makeBlackWidowV4_75() {
          {"key_henkan", "変換", KEY_HENKAN, 1, 0, 0},
          {"key_katakanahiragana", "かな", KEY_KATAKANAHIRAGANA, 1, 0, 0},
          {"key_rightalt", "Alt", KEY_RIGHTALT, 1, 0, 0},
-         {"fn", "Fn", kCodeVendorButton + 0x01, 1, 0, 0},
+         {"fn", "Fn", kCodeVendorButton + 0x01, 1, kCodeHypershift, 0, "Hypershift"},
          {"key_rightctrl", "Ctrl", KEY_RIGHTCTRL, 1, 0, 0},
          {"key_left", "←", KEY_LEFT, 1, 0, 0},
          {"key_down", "↓", KEY_DOWN, 1, 0, 0},
@@ -335,7 +338,7 @@ DeviceSpec makeBlackWidowV4_75() {
                 spec.controls.append({QString::fromLatin1(key.id), QString::fromUtf8(key.label),
                                       QString::fromUtf8(key.defaultLabel ? key.defaultLabel : key.label), "grid", key.code,
                                       "", "", left + column * unitW, rowTops[row] * unitH, key.width * unitW - gapW,
-                                      unitH - gapH, key.defaultOutput, key.fnOutput});
+                                      unitH - gapH, key.defaultOutput, key.hypershiftOutput});
             }
             column += key.width;
         }
@@ -405,6 +408,12 @@ const ControlSpec *findControlByEvdevCode(const DeviceSpec &spec, const QString 
             return &ctrl;
     }
     return nullptr;
+}
+
+bool controlCanBeHeld(const ControlSpec &ctrl) {
+    const bool wheel = ctrl.evdevCode == kCodeScrollUp || ctrl.evdevCode == kCodeScrollDown;
+    const bool stick = ctrl.evdevCode >= kCodeStickUp && ctrl.evdevCode <= kCodeStickAnalog;
+    return !ctrl.tapOnly && !wheel && !stick;
 }
 
 const QList<KeyToken> &knownKeyTokens() {
@@ -539,6 +548,7 @@ const QList<KeyToken> &knownKeyTokens() {
         add("DPI_NEXT", "Next DPI", kCodeDpiNext, 0);
         add("DPI_UP", "DPI +", kCodeDpiUp, 0);
         add("DPI_DOWN", "DPI −", kCodeDpiDown, 0);
+        add("HYPERSHIFT", "Hypershift", kCodeHypershift, 0);
 
         return list;
     }();

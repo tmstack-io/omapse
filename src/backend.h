@@ -45,6 +45,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString activeControlId READ activeControlId NOTIFY activityChanged)
 
     Q_PROPERTY(QVariantList keyOptions READ keyOptions NOTIFY stateChanged)
+    Q_PROPERTY(bool hypershiftLayer READ hypershiftLayer NOTIFY stateChanged)
+    Q_PROPERTY(bool hasHypershiftButton READ hasHypershiftButton NOTIFY stateChanged)
 
     Q_PROPERTY(QString activeWindowClass READ activeWindowClass NOTIFY windowChanged)
     Q_PROPERTY(bool hyprlandConnected READ hyprlandConnected NOTIFY windowChanged)
@@ -99,6 +101,10 @@ public:
     QString activeControlId() const { return m_activeControlId; }
 
     QVariantList keyOptions() const;
+    /// 図と編集欄がHypershiftレイヤーを扱っているか。
+    bool hypershiftLayer() const { return m_hypershiftLayer; }
+    /// 編集中のプロファイルに、いま図に出ている入力の中でHypershiftのボタンがあるか。
+    bool hasHypershiftButton() const;
 
     QString activeWindowClass() const { return m_hyprland.windowClass(); }
     bool hyprlandConnected() const { return m_hyprland.connected(); }
@@ -143,6 +149,8 @@ public:
     Q_INVOKABLE bool deleteProfile(const QString &profileId);
 
     Q_INVOKABLE void selectControl(const QString &controlId);
+    /// 図と編集欄で扱うレイヤーを選ぶ。trueならHypershiftレイヤー、falseなら標準レイヤー。
+    Q_INVOKABLE void setHypershiftLayer(bool hypershift);
     Q_INVOKABLE void setBindingDefault();
     Q_INVOKABLE void setBindingDisabled();
     Q_INVOKABLE void setBindingKeyCombo(const QStringList &modifiers, const QString &keyToken);
@@ -190,6 +198,8 @@ private:
     void applyWindowSwitch(const QString &windowClass);
     void persist();
     void ensureValidSelection();
+    QString hypershiftFallbackText(const omapse::Profile *profile, const omapse::ControlSpec &ctrl) const;
+    QMap<QString, omapse::BindingAction> *editBindings(const omapse::ControlSpec **control = nullptr);
     void pushRunnerConfig();
     QString connectionState(const QString &deviceId) const;
 
@@ -206,6 +216,7 @@ private:
 
     QString m_selectedDeviceId = "tartarus-v2-pro";
     QString m_selectedControlId;
+    bool m_hypershiftLayer = false;
     QString m_activeControlId;
     QMap<QString, QString> m_effectiveProfiles; // deviceId -> 使用中のプロファイル
     QMap<QString, QString> m_editProfiles;      // deviceId -> 編集中のプロファイル

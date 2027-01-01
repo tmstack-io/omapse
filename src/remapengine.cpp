@@ -46,7 +46,7 @@ RemapEngine::RemapEngine(const DeviceSpec *spec) : m_spec(spec) {}
 void RemapEngine::setDevice(const DeviceSpec *spec) {
     m_spec = spec;
     m_held.clear();
-    m_fnHeld = false;
+    m_hypershiftHeld.clear();
     m_stickX = m_stickY = 0;
     m_stickSector.clear();
     m_stickHeldCodes.clear();
@@ -62,33 +62,51 @@ QList<OutputEvent> RemapEngine::setProfile(const Profile &profile, const QString
     return cleanup;
 }
 
+// いまのレイヤーで、その入力に使う割り当て。Hypershiftを押している間は、Hypershiftレイヤーに割り当てがあればそれ。
+BindingAction RemapEngine::activeBinding(const QString &controlId) const {
+    if (hypershiftActive()) {
+        const BindingAction shifted = m_profile.hypershiftBindings.value(controlId);
+        if (shifted.kind != ActionKind::Default)
+            return shifted;
+    }
+    return m_profile.bindings.value(controlId);
+}
+
+// Hypershiftを押している間、機器の定義にある組み合わせのキーを出す入力か。Hypershiftレイヤーの割り当てが優先する。
+bool RemapEngine::usesBuiltInCombo(const ControlSpec &ctrl) const {
+    return hypershiftActive() && ctrl.hypershiftOutput != 0
+           && m_profile.hypershiftBindings.value(ctrl.id).kind == ActionKind::Default;
+}
+
 // その入力を押したときに出すキー。割り当てがなければ、機器の定義にある既定のキー。
 QList<uint16_t> RemapEngine::resolveControlCodes(const QString &controlId) const {
-    if (m_profile.bindings.contains(controlId)) {
-        const BindingAction &action = m_profile.bindings.value(controlId);
-        if (action.kind == ActionKind::Disabled)
-            return {};
-        if (action.kind == ActionKind::KeyCombo)
-            return resolveActionCodes(action);
-    }
     const ControlSpec *ctrl = m_spec ? findControl(*m_spec, controlId) : nullptr;
+    if (ctrl && usesBuiltInCombo(*ctrl))
+        return {static_cast<uint16_t>(ctrl->hypershiftOutput)};
+    const BindingAction action = activeBinding(controlId);
+    if (action.kind == ActionKind::Disabled)
+        return {};
+    if (action.kind == ActionKind::KeyCombo)
+        return resolveActionCodes(action);
     if (ctrl && ctrl->defaultOutput != 0 && ctrl->defaultOutput <= 0xFFFF)
         return {static_cast<uint16_t>(ctrl->defaultOutput)};
     return {};
 }
 
-// その入力の動作が機器の設定を変えるもの（DPIの切り替え）なら、その動作。キーや無効なら0。
+// その入力の動作が機器の設定を変えるもの（DPIの切り替え）なら、その動作。キーや無効、Hypershiftなら0。
 uint32_t RemapEngine::deviceActionFor(const QString &controlId) const {
+    const ControlSpec *ctrl = m_spec ? findControl(*m_spec, controlId) : nullptr;
+    if (ctrl && usesBuiltInCombo(*ctrl))
+        return 0;
     uint32_t code = 0;
-    const BindingAction action = m_profile.bindings.value(controlId);
+    const BindingAction action = activeBinding(controlId);
     if (action.kind == ActionKind::KeyCombo) {
         const KeyToken *token = findKeyByToken(action.key);
         code = token ? token->evdevCode : 0;
     } else if (action.kind == ActionKind::Default) {
-        const ControlSpec *ctrl = m_spec ? findControl(*m_spec, controlId) : nullptr;
         code = ctrl ? ctrl->defaultOutput : 0;
     }
-    return code > 0xFFFF ? code : 0;
+    return code > 0xFFFF && code != kCodeHypershift ? code : 0;
 }
 
 // いまの軸の値が指す向き。倒していなければ空。
@@ -115,7 +133,7 @@ QList<uint16_t> RemapEngine::stickCodesFor(const QString &sector) const {
     if (sector.isEmpty())
         return {};
     const bool diagonal = sector.count('_') == 2;
-    if (!diagonal || (m_profile.stickMode == "8way" && m_profile.bindings.contains(sector)))
+    if (!diagonal || (m_profile.stickMode == "8way" && activeBinding(sector).kind != ActionKind::Default))
         return resolveControlCodes(sector);
     // 4方向の斜めと、8方向で割り当てのない斜めは、隣り合う上下左右2つの割り当てを使う。
     QList<uint16_t> codes;
@@ -187,13 +205,11 @@ QList<OutputEvent> RemapEngine::processKey(uint32_t code, int32_t value, QString
     // 合成の入力はevdevのコードではないので、そのまま通すことはできない。
     const bool passThrough = code <= 0xFFFF;
     const auto evdevCode = static_cast<uint16_t>(code);
-    const bool isFn = m_spec && m_spec->fnCode != 0 && code == m_spec->fnCode;
 
     // 離すときは、押したときに記録した変換をそのまま巻き戻す。押している途中で
     // プロファイルが切り替わっても、修飾キーやキーが押されたまま残らない。
     if (value == 0) {
-        if (isFn)
-            m_fnHeld = false;
+        m_hypershiftHeld.remove(code);
         if (m_held.contains(code)) {
             const HeldTranslation held = m_held.take(code);
             if (held.swallowed)
@@ -229,19 +245,13 @@ QList<OutputEvent> RemapEngine::processKey(uint32_t code, int32_t value, QString
     }
 
     // 押下（value == 1）。
-    const bool bound = ctrl && m_profile.bindings.contains(ctrl->id)
-                       && m_profile.bindings.value(ctrl->id).kind != ActionKind::Default;
-    // Fnに割り当てがあれば、Fnはその割り当てのキーとして働き、組み合わせは使わない。
-    if (isFn)
-        m_fnHeld = !bound;
-    // Fnを押している間は、機器の定義にある組み合わせのキーを出す。プロファイルの割り当てより優先する。
-    if (m_fnHeld && ctrl && ctrl->fnOutput != 0) {
-        const auto fnOutput = static_cast<uint16_t>(ctrl->fnOutput);
-        m_held.insert(code, {false, {fnOutput}});
-        out.append({EV_KEY, fnOutput, 1});
-        appendSyn(out);
+    // Hypershiftのボタンは、キーを出さずにレイヤーを切り替える。どのレイヤーでも、標準レイヤーの割り当てで決まる。
+    if (ctrl && m_profile.isHypershiftButton(*ctrl)) {
+        m_held.insert(code, {true, {}});
+        m_hypershiftHeld.insert(code);
         return out;
     }
+    const bool bound = ctrl && (usesBuiltInCombo(*ctrl) || activeBinding(ctrl->id).kind != ActionKind::Default);
     // DPIの切り替えは、キーを出さずに呼び出し側へ知らせる。離すときには何もしない。
     if (const uint32_t action = ctrl ? deviceActionFor(ctrl->id) : 0) {
         m_held.insert(code, {true, {}});
@@ -253,7 +263,7 @@ QList<OutputEvent> RemapEngine::processKey(uint32_t code, int32_t value, QString
         const QList<uint16_t> codes = ctrl ? resolveControlCodes(ctrl->id) : QList<uint16_t>();
         if (codes.isEmpty()) {
             // 無効にした入力と、割り当てのない合成の入力は捨てる。割り当てたキーが解決できなければ、そのまま通す。
-            const bool disabled = bound && m_profile.bindings.value(ctrl->id).kind == ActionKind::Disabled;
+            const bool disabled = bound && activeBinding(ctrl->id).kind == ActionKind::Disabled;
             if (disabled || !passThrough) {
                 m_held.insert(code, {true, {}});
                 return out;
@@ -276,7 +286,7 @@ QList<OutputEvent> RemapEngine::processKey(uint32_t code, int32_t value, QString
 
 // ホイールの目盛りを、スクロールではなくキーや無効として扱うかどうか。
 bool RemapEngine::wheelReplaced(const ControlSpec &ctrl) const {
-    if (m_profile.bindings.value(ctrl.id).kind == ActionKind::Disabled || deviceActionFor(ctrl.id) != 0)
+    if (activeBinding(ctrl.id).kind == ActionKind::Disabled || deviceActionFor(ctrl.id) != 0)
         return true;
     return !resolveControlCodes(ctrl.id).isEmpty();
 }
@@ -343,7 +353,7 @@ QList<OutputEvent> RemapEngine::releaseAll() {
             keyReleases.append({EV_KEY, it.value().codes[i], 0});
     }
     m_held.clear();
-    m_fnHeld = false;
+    m_hypershiftHeld.clear();
     if (!keyReleases.isEmpty()) {
         appendSyn(keyReleases);
         out.append(keyReleases);

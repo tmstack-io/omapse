@@ -42,7 +42,11 @@ struct Profile {
     QList<int> dpiStages;
     int dpiStage = 0; // 有効なステージ。dpiStagesの位置
     QMap<QString, BindingAction> bindings; // 入力のID -> 割り当て
+    // Hypershiftのボタンを押している間の割り当て。ない入力は、機器に組み込みの組み合わせか、bindingsと同じ動作になる。
+    QMap<QString, BindingAction> hypershiftBindings;
 
+    /// その入力が、押している間Hypershiftレイヤーに切り替えるボタンか。bindingsと、機器の既定の動作で決まる。
+    bool isHypershiftButton(const ControlSpec &ctrl) const;
     bool matchesWindow(const QString &windowClass) const;
     QJsonObject toJson() const;
     static Profile fromJson(const QJsonObject &obj);

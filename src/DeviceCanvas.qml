@@ -161,6 +161,8 @@ Item {
                 readonly property bool isPressed: root.pressedIds.includes(modelData.id)
                 readonly property bool isRemapped: modelData.remapped === true
                 readonly property bool isDisabled: modelData.kind === "disabled"
+                // Hypershiftレイヤーに割り当てがなく、ほかで決まる動作を表示している。
+                readonly property bool isInherited: modelData.inherited === true
                 // 塗りの上に載る文字の色。押している間は地と文字を反転させる。
                 readonly property color ink: isPressed ? theme.background
                                            : isSelected ? theme.accentForeground
@@ -168,8 +170,10 @@ Item {
                 readonly property color faintInk: isPressed || isSelected ? ink : theme.colors.muted
                 // キーボードでは、割り当てを変えたキーにだけ、元のキーの名前を小さく添える。
                 readonly property bool showsName: !isAnalog && (!root.keyboard || (isRemapped && height >= 44))
-                // キーボードの狭いキーでは、長い割り当てを2行に折り返して収める。
-                readonly property bool wrapsBinding: root.keyboard && isRemapped && !isDisabled
+                // 狭いキーでは、長い割り当てを2行に折り返して収める。キーボードでは、キー自身の名前でない表示のとき。
+                readonly property bool wrapsBinding: !isDisabled && !isAnalog
+                                                     && (root.keyboard ? modelData.bindingText !== modelData.label
+                                                                       : width < 58)
 
                 x: stage.width * modelData.x
                 y: stage.height * modelData.y
@@ -207,18 +211,23 @@ Item {
                     anchors.verticalCenterOffset: keyCap.showsName ? 5 : 0
                     width: parent.width - (root.keyboard ? 4 : 8)
                     // 無効にした入力は、標準の動作に取り消し線を引いて示す。
-                    text: keyCap.isDisabled ? keyCap.modelData.defaultLabel : keyCap.modelData.bindingText
+                    // "Hypershift"は、狭いキーでは語の途中（幅のない空白の位置）で折り返す。
+                    text: keyCap.isDisabled ? keyCap.modelData.defaultLabel
+                                            : keyCap.modelData.bindingText.replace("Hypershift", "Hyper\u200bshift")
                     font.pixelSize: keyCap.width < 58 ? 10 : 12
                     // 長い割り当ては、切る前にまず文字を小さくして収める。
                     fontSizeMode: keyCap.wrapsBinding ? Text.Fit : Text.HorizontalFit
                     minimumPixelSize: 8
-                    height: keyCap.wrapsBinding ? parent.height - (keyCap.showsName ? 16 : 4) : implicitHeight
+                    // 高さは文字の大きさから決めない。文字を収める処理が、高さを見て文字の大きさを変えるため。
+                    height: parent.height - (keyCap.showsName ? 16 : 4)
                     verticalAlignment: Text.AlignVCenter
-                    wrapMode: keyCap.wrapsBinding ? Text.WrapAtWordBoundaryOrAnywhere : Text.NoWrap
+                    // 折り返す位置が決まっている表示は、そこで折り返せる大きさまで文字を小さくする。
+                    wrapMode: !keyCap.wrapsBinding ? Text.NoWrap
+                            : text.includes("\u200b") ? Text.WordWrap : Text.WrapAtWordBoundaryOrAnywhere
                     maximumLineCount: 2
-                    font.bold: !keyCap.isDisabled
+                    font.bold: !keyCap.isDisabled && !keyCap.isInherited
                     font.strikeout: keyCap.isDisabled
-                    color: keyCap.isDisabled && !keyCap.isSelected && !keyCap.isPressed ? theme.colors.muted : keyCap.ink
+                    color: keyCap.isDisabled || keyCap.isInherited ? keyCap.faintInk : keyCap.ink
                     horizontalAlignment: Text.AlignHCenter
                     elide: Text.ElideRight
                 }

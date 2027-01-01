@@ -10,6 +10,8 @@ Rectangle {
     required property var control
     required property var keyOptions
     required property string analogStick
+    // Hypershiftレイヤーの割り当てを編集しているか。
+    required property bool hypershiftLayer
     // キーの入力待ちかどうか。
     property bool capturing: false
     // 「割り当て」を選んだが、まだキーを決めていない状態。キーが決まるまで設定は変えない。
@@ -26,14 +28,22 @@ Rectangle {
 
     readonly property string controlId: control && control.id ? control.id : ""
     readonly property bool isAnalogControl: control && control.group === "analog"
+    // Hypershiftレイヤーでは変えられない入力（Hypershiftのボタン自身）。
+    readonly property bool locked: !!(control && control.locked)
     readonly property string currentKind: control && control.kind ? control.kind : "default"
     readonly property var currentModifiers: control && control.modifiers ? control.modifiers : []
     readonly property string currentKeyToken: control && control.key ? control.key : ""
+    // キーを出さない動作（DPIの切り替えとHypershift）。修飾キーと組み合わせない。
+    readonly property bool specialAction: currentKeyToken.startsWith("DPI_") || currentKeyToken === "HYPERSHIFT"
     // 画面に出す動作。キーを選んでいる途中は、設定より先に「割り当て」を示す。
     readonly property string shownKind: choosingKey ? "key" : currentKind
 
     // 別の入力を選んだら、途中だった入力待ちはやめる。
     onControlIdChanged: {
+        capturing = false
+        choosingKey = false
+    }
+    onHypershiftLayerChanged: {
         capturing = false
         choosingKey = false
     }
@@ -82,7 +92,7 @@ Rectangle {
 
     // 入力待ちを始める、またはやめる。割り当てがまだなければ、キーを選ぶ状態から始める。
     function toggleCapture() {
-        if (isAnalogControl || controlId === "")
+        if (isAnalogControl || locked || controlId === "")
             return
         if (capturing) {
             capturing = false
@@ -139,12 +149,12 @@ Rectangle {
                 elide: Text.ElideRight
             }
 
-            // 機器の定義で決まっている、Fnとの組み合わせ。
+            // 標準レイヤーの表示に添える、Hypershiftを押している間の動作。標準と同じなら出さない。
             Label {
-                objectName: "fnAction"
+                objectName: "hypershiftAction"
                 Layout.fillWidth: true
-                visible: !!(editor.control && editor.control.fnLabel)
-                text: visible ? qsTr("With Fn: %1").arg(editor.control.fnLabel) : ""
+                visible: !!(editor.control && editor.control.hypershiftText)
+                text: visible ? qsTr("With Hypershift: %1").arg(editor.control.hypershiftText) : ""
                 font.pixelSize: 12
                 color: theme.colors.muted
                 elide: Text.ElideRight
@@ -179,9 +189,19 @@ Rectangle {
         }
 
         // ボタンや方向キーの動作。
+        Label {
+            objectName: "lockedNote"
+            Layout.fillWidth: true
+            visible: editor.locked
+            text: qsTr("This button is Hypershift. Holding it switches the other inputs to this layer, so it can't be changed here.")
+            wrapMode: Text.Wrap
+            font.pixelSize: 12
+            color: theme.colors.muted
+        }
+
         ColumnLayout {
             Layout.fillWidth: true
-            visible: !editor.isAnalogControl
+            visible: !editor.isAnalogControl && !editor.locked
             spacing: 12
 
             SegmentedPicker {
@@ -202,7 +222,9 @@ Rectangle {
                 visible: editor.shownKind !== "key"
                 text: editor.shownKind === "disabled"
                       ? qsTr("This input does nothing.")
-                      : qsTr("This input keeps its default action. Choose Remap to send a key or a shortcut instead.")
+                      : editor.hypershiftLayer
+                        ? qsTr("This input keeps its default action while Hypershift is held. Choose Remap to send a key or a shortcut instead.")
+                        : qsTr("This input keeps its default action. Choose Remap to send a key or a shortcut instead.")
                 wrapMode: Text.Wrap
                 font.pixelSize: 12
                 color: theme.colors.muted
@@ -275,8 +297,7 @@ Rectangle {
             ColumnLayout {
                 Layout.fillWidth: true
                 // キーを選ぶ前でも選べる。修飾キーだけを選ぶと、その修飾キーを押すボタンになる。
-                // DPIを切り替える動作は、修飾キーと組み合わせない。
-                visible: editor.shownKind === "key" && !editor.currentKeyToken.startsWith("DPI_")
+                visible: editor.shownKind === "key" && !editor.specialAction
                 spacing: 6
 
                 // 左側と右側の修飾キーを、1行ずつ出す。右側の名前は"R"で始まる。

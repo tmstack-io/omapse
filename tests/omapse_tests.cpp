@@ -277,8 +277,9 @@ private slots:
             }
         }
 
-        QCOMPARE(keyboard->fnCode, kCodeVendorButton + 0x01);
-        QCOMPARE(findControl(*keyboard, "fn")->evdevCode, keyboard->fnCode);
+        // Fnは通知で届き、既定でHypershiftのボタンになる。
+        QCOMPARE(findControl(*keyboard, "fn")->evdevCode, kCodeVendorButton + 0x01);
+        QCOMPARE(findControl(*keyboard, "fn")->defaultOutput, kCodeHypershift);
         QCOMPARE(findControl(*keyboard, "media_left")->evdevCode, kCodeVendorButton + 0x55);
         QCOMPARE(findControl(*keyboard, "media_right")->evdevCode, kCodeVendorButton + 0x52);
         // スイッチの並びは、右Shiftの右に上矢印、Fnの右に右Ctrlと左・下・右の矢印。
@@ -287,7 +288,7 @@ private slots:
         QVERIFY(findControl(*keyboard, "key_rightctrl")->x < findControl(*keyboard, "key_left")->x);
         // 既定の動作に使うキーは、割り当て先としても選べる。
         for (const ControlSpec &ctrl : keyboard->controls) {
-            for (const uint32_t code : {ctrl.defaultOutput, ctrl.fnOutput})
+            for (const uint32_t code : {ctrl.defaultOutput, ctrl.hypershiftOutput})
                 QVERIFY2(code == 0 || findKeyByEvdevCode(code), qPrintable(ctrl.id));
             if (ctrl.evdevCode <= 0xFFFF)
                 QVERIFY2(findKeyByEvdevCode(ctrl.evdevCode), qPrintable(ctrl.id));
@@ -300,6 +301,7 @@ private slots:
         RemapEngine engine(keyboard);
         engine.setProfile({});
         QString ctrlId;
+        const uint32_t fn = findControl(*keyboard, "fn")->evdevCode;
 
         // キーはそのまま通す。
         QCOMPARE(engine.processKey(KEY_Q, 1, &ctrlId)[0], (OutputEvent{EV_KEY, KEY_Q, 1}));
@@ -320,29 +322,29 @@ private slots:
         QCOMPARE(engine.processKey(kCodeVendorButton + 0x52, 1)[0], (OutputEvent{EV_KEY, KEY_MUTE, 1}));
         QCOMPARE(engine.processKey(kCodeVendorButton + 0x52, 0)[0], (OutputEvent{EV_KEY, KEY_MUTE, 0}));
 
-        // Fn自体は何も出さない。押している間は、組み合わせのあるキーだけが変わる。
-        QVERIFY(engine.processKey(keyboard->fnCode, 1, &ctrlId).isEmpty());
+        // Fnは既定でHypershift。自分では何も出さず、押している間は、組み合わせのあるキーだけが変わる。
+        QVERIFY(engine.processKey(fn, 1, &ctrlId).isEmpty());
         QCOMPARE(ctrlId, QString("fn"));
         QCOMPARE(engine.processKey(KEY_PAGEUP, 1)[0], (OutputEvent{EV_KEY, KEY_HOME, 1}));
         QCOMPARE(engine.processKey(KEY_PAGEUP, 2)[0], (OutputEvent{EV_KEY, KEY_HOME, 2}));
         QCOMPARE(engine.processKey(KEY_F1, 1)[0], (OutputEvent{EV_KEY, KEY_F1, 1}));
         QCOMPARE(engine.processKey(KEY_F1, 0)[0], (OutputEvent{EV_KEY, KEY_F1, 0}));
         // Fnを先に離しても、押したときのキーを離す。
-        QVERIFY(engine.processKey(keyboard->fnCode, 0).isEmpty());
+        QVERIFY(engine.processKey(fn, 0).isEmpty());
         QCOMPARE(engine.processKey(KEY_PAGEUP, 0)[0], (OutputEvent{EV_KEY, KEY_HOME, 0}));
         QCOMPARE(engine.processKey(KEY_PAGEUP, 1)[0], (OutputEvent{EV_KEY, KEY_PAGEUP, 1}));
         QCOMPARE(engine.processKey(KEY_PAGEUP, 0)[0], (OutputEvent{EV_KEY, KEY_PAGEUP, 0}));
 
         const QList<QPair<uint32_t, uint16_t>> combos = {
             {KEY_P, KEY_SYSRQ}, {KEY_DELETE, KEY_SLEEP}, {KEY_PAGEDOWN, KEY_END}, {KEY_INSERT, KEY_NUMLOCK}};
-        engine.processKey(keyboard->fnCode, 1);
+        engine.processKey(fn, 1);
         for (const auto &combo : combos) {
             QCOMPARE(engine.processKey(combo.first, 1)[0], (OutputEvent{EV_KEY, combo.second, 1}));
             QCOMPARE(engine.processKey(combo.first, 0)[0], (OutputEvent{EV_KEY, combo.second, 0}));
         }
-        engine.processKey(keyboard->fnCode, 0);
+        engine.processKey(fn, 0);
 
-        // 組み合わせは、そのキーの割り当てより優先する。割り当ては、Fnを押していないときに効く。
+        // 組み合わせは、そのキーの標準レイヤーの割り当てより優先する。割り当ては、Fnを押していないときに効く。
         Profile swapped;
         swapped.bindings.insert("key_pageup", {ActionKind::KeyCombo, {}, "KEY_F13"});
         swapped.bindings.insert("key_up", {ActionKind::KeyCombo, {}, "KEY_RIGHTSHIFT"});
@@ -352,10 +354,24 @@ private slots:
         QCOMPARE(engine.processKey(KEY_PAGEUP, 0)[0], (OutputEvent{EV_KEY, KEY_F13, 0}));
         QCOMPARE(engine.processKey(KEY_UP, 1)[0], (OutputEvent{EV_KEY, KEY_RIGHTSHIFT, 1}));
         QCOMPARE(engine.processKey(KEY_UP, 0)[0], (OutputEvent{EV_KEY, KEY_RIGHTSHIFT, 0}));
-        engine.processKey(keyboard->fnCode, 1);
+        engine.processKey(fn, 1);
         QCOMPARE(engine.processKey(KEY_PAGEUP, 1)[0], (OutputEvent{EV_KEY, KEY_HOME, 1}));
         QCOMPARE(engine.processKey(KEY_PAGEUP, 0)[0], (OutputEvent{EV_KEY, KEY_HOME, 0}));
-        engine.processKey(keyboard->fnCode, 0);
+        engine.processKey(fn, 0);
+        // Hypershiftレイヤーの割り当ては、組み合わせより優先する。無効にすれば、組み合わせのキーも出ない。
+        swapped.hypershiftBindings.insert("key_p", {ActionKind::KeyCombo, {}, "KEY_F18"});
+        swapped.hypershiftBindings.insert("key_delete", {ActionKind::Disabled, {}, {}});
+        engine.setProfile(swapped);
+        engine.processKey(fn, 1);
+        QCOMPARE(engine.processKey(KEY_P, 1)[0], (OutputEvent{EV_KEY, KEY_F18, 1}));
+        QCOMPARE(engine.processKey(KEY_P, 0)[0], (OutputEvent{EV_KEY, KEY_F18, 0}));
+        QVERIFY(engine.processKey(KEY_DELETE, 1).isEmpty());
+        QVERIFY(engine.processKey(KEY_DELETE, 0).isEmpty());
+        QCOMPARE(engine.processKey(KEY_PAGEDOWN, 1)[0], (OutputEvent{EV_KEY, KEY_END, 1}));
+        QCOMPARE(engine.processKey(KEY_PAGEDOWN, 0)[0], (OutputEvent{EV_KEY, KEY_END, 0}));
+        engine.processKey(fn, 0);
+        QCOMPARE(engine.processKey(KEY_P, 1)[0], (OutputEvent{EV_KEY, KEY_P, 1}));
+        QCOMPARE(engine.processKey(KEY_P, 0)[0], (OutputEvent{EV_KEY, KEY_P, 0}));
         // 無効にしたローラーは、キーもスクロールも出さない。
         QVERIFY(engine.processRel(REL_WHEEL, 1).isEmpty());
         QVERIFY(engine.processRel(REL_WHEEL_HI_RES, 120).isEmpty());
@@ -364,17 +380,17 @@ private slots:
         Profile fnBound;
         fnBound.bindings.insert("fn", {ActionKind::KeyCombo, {}, "KEY_F14"});
         engine.setProfile(fnBound);
-        QCOMPARE(engine.processKey(keyboard->fnCode, 1)[0], (OutputEvent{EV_KEY, KEY_F14, 1}));
+        QCOMPARE(engine.processKey(fn, 1)[0], (OutputEvent{EV_KEY, KEY_F14, 1}));
         QCOMPARE(engine.processKey(KEY_PAGEUP, 1)[0], (OutputEvent{EV_KEY, KEY_PAGEUP, 1}));
         QCOMPARE(engine.processKey(KEY_PAGEUP, 0)[0], (OutputEvent{EV_KEY, KEY_PAGEUP, 0}));
-        QCOMPARE(engine.processKey(keyboard->fnCode, 0)[0], (OutputEvent{EV_KEY, KEY_F14, 0}));
+        QCOMPARE(engine.processKey(fn, 0)[0], (OutputEvent{EV_KEY, KEY_F14, 0}));
         Profile fnDisabled;
         fnDisabled.bindings.insert("fn", {ActionKind::Disabled, {}, {}});
         engine.setProfile(fnDisabled);
-        QVERIFY(engine.processKey(keyboard->fnCode, 1).isEmpty());
+        QVERIFY(engine.processKey(fn, 1).isEmpty());
         QCOMPARE(engine.processKey(KEY_PAGEUP, 1)[0], (OutputEvent{EV_KEY, KEY_PAGEUP, 1}));
         QCOMPARE(engine.processKey(KEY_PAGEUP, 0)[0], (OutputEvent{EV_KEY, KEY_PAGEUP, 0}));
-        QVERIFY(engine.processKey(keyboard->fnCode, 0).isEmpty());
+        QVERIFY(engine.processKey(fn, 0).isEmpty());
 
         // マウスのホイールは、割り当てがなければスクロールのまま通す。
         RemapEngine mouse(findDeviceSpec("viper-v3-pro"));
@@ -668,6 +684,229 @@ private slots:
         QCOMPARE(cleanup[1], (OutputEvent{EV_KEY, KEY_DOWN, 0}));
         QVERIFY(engine.processStickAxis(ABS_RY, -30000, &sector).isEmpty());
         QVERIFY(sector.isEmpty());
+    }
+
+    void hypershiftSwitchesLayersWhileHeld() {
+        using namespace omapse;
+        const auto *naga = findDeviceSpec("naga-v3-pro");
+        const uint32_t rightSide = kCodeVendorButton + 0x59;
+        // 右側面のボタンは、既定でHypershift。ホイールの回転やViperの底面のように、押している間を検出できない入力は
+        // Hypershiftのボタンにできない。
+        QCOMPARE(findControl(*naga, "right_side")->defaultOutput, kCodeHypershift);
+        QVERIFY(controlCanBeHeld(*findControl(*naga, "right_side")));
+        QVERIFY(controlCanBeHeld(*findControl(*naga, "tilt_left")));
+        QVERIFY(!controlCanBeHeld(*findControl(*naga, "scroll_up")));
+        QVERIFY(!controlCanBeHeld(*findControl(*findDeviceSpec("viper-v3-pro"), "dpi")));
+        QVERIFY(!controlCanBeHeld(*findControl(*findDeviceSpec("tartarus-v2-pro"), "dpad_up")));
+
+        Profile profile;
+        profile.bindings.insert("p12_1", {ActionKind::KeyCombo, {}, "KEY_F15"});
+        profile.hypershiftBindings.insert("p12_1", {ActionKind::KeyCombo, {"Ctrl"}, "KEY_C"});
+        profile.hypershiftBindings.insert("p12_2", {ActionKind::Disabled, {}, {}});
+        profile.hypershiftBindings.insert("left", {ActionKind::KeyCombo, {}, "DPI_NEXT"});
+        profile.hypershiftBindings.insert("scroll_up", {ActionKind::KeyCombo, {}, "KEY_F17"});
+        QVERIFY(profile.isHypershiftButton(*findControl(*naga, "right_side")));
+        QVERIFY(!profile.isHypershiftButton(*findControl(*naga, "left")));
+        // 保存して読み直しても、Hypershiftレイヤーの割り当てが残る。
+        const Profile reloaded = Profile::fromJson(profile.toJson());
+        QCOMPARE(reloaded.hypershiftBindings, profile.hypershiftBindings);
+        QVERIFY(!Profile().toJson().contains("hypershiftBindings"));
+
+        RemapEngine engine(naga);
+        engine.setProfile(profile, "12");
+        QString ctrlId;
+        uint32_t action = 0;
+        // 押していない間は、標準レイヤーの割り当て。
+        QCOMPARE(engine.processKey(KEY_1, 1)[0], (OutputEvent{EV_KEY, KEY_F15, 1}));
+        QCOMPARE(engine.processKey(KEY_1, 0)[0], (OutputEvent{EV_KEY, KEY_F15, 0}));
+        QCOMPARE(engine.processRel(REL_WHEEL, 1)[0], (OutputEvent{EV_REL, REL_WHEEL, 1}));
+
+        // Hypershiftのボタンは何も出さず、機器の設定を変える動作としても知らせない。
+        QVERIFY(engine.processKey(rightSide, 1, &ctrlId, &action).isEmpty());
+        QCOMPARE(ctrlId, QString("right_side"));
+        QCOMPARE(action, uint32_t(0));
+        // 押している間は、Hypershiftレイヤーの割り当て。割り当てのない入力は、標準レイヤーと同じ。
+        const auto shifted = engine.processKey(KEY_1, 1);
+        QCOMPARE(shifted[0], (OutputEvent{EV_KEY, KEY_LEFTCTRL, 1}));
+        QCOMPARE(shifted[1], (OutputEvent{EV_KEY, KEY_C, 1}));
+        QVERIFY(engine.processKey(KEY_2, 1).isEmpty());
+        QVERIFY(engine.processKey(KEY_2, 0).isEmpty());
+        QCOMPARE(engine.processKey(KEY_3, 1)[0], (OutputEvent{EV_KEY, KEY_3, 1}));
+        QCOMPARE(engine.processKey(KEY_3, 0)[0], (OutputEvent{EV_KEY, KEY_3, 0}));
+        // DPIの切り替えも、ホイールの回転も、レイヤーごとに決まる。
+        QVERIFY(engine.processKey(BTN_LEFT, 1, &ctrlId, &action).isEmpty());
+        QCOMPARE(action, kCodeDpiNext);
+        QVERIFY(engine.processKey(BTN_LEFT, 0).isEmpty());
+        QCOMPARE(engine.processRel(REL_WHEEL, 1)[0], (OutputEvent{EV_KEY, KEY_F17, 1}));
+        // Hypershiftを先に離しても、押したときのキーを離す。その後は標準レイヤーに戻る。
+        QVERIFY(engine.processKey(rightSide, 0).isEmpty());
+        const auto released = engine.processKey(KEY_1, 0);
+        QCOMPARE(released[0], (OutputEvent{EV_KEY, KEY_C, 0}));
+        QCOMPARE(released[1], (OutputEvent{EV_KEY, KEY_LEFTCTRL, 0}));
+        QCOMPARE(engine.processKey(KEY_1, 1)[0], (OutputEvent{EV_KEY, KEY_F15, 1}));
+        QCOMPARE(engine.processKey(KEY_1, 0)[0], (OutputEvent{EV_KEY, KEY_F15, 0}));
+        QCOMPARE(engine.processKey(BTN_LEFT, 1, &ctrlId, &action)[0], (OutputEvent{EV_KEY, BTN_LEFT, 1}));
+        QCOMPARE(action, uint32_t(0));
+        engine.processKey(BTN_LEFT, 0);
+
+        // 押している間にプロファイルが切り替わっても、離すまでHypershiftは続く。
+        Profile other;
+        other.hypershiftBindings.insert("p12_1", {ActionKind::KeyCombo, {}, "KEY_F19"});
+        engine.processKey(rightSide, 1);
+        engine.setProfile(other, "12");
+        QCOMPARE(engine.processKey(KEY_1, 1)[0], (OutputEvent{EV_KEY, KEY_F19, 1}));
+        QCOMPARE(engine.processKey(KEY_1, 0)[0], (OutputEvent{EV_KEY, KEY_F19, 0}));
+        engine.processKey(rightSide, 0);
+        QCOMPARE(engine.processKey(KEY_1, 1)[0], (OutputEvent{EV_KEY, KEY_1, 1}));
+        QCOMPARE(engine.processKey(KEY_1, 0)[0], (OutputEvent{EV_KEY, KEY_1, 0}));
+
+        // Hypershiftは、ほかのボタンにも割り当てられる。どれかを押している間は有効で、Hypershiftレイヤーに
+        // 自分の割り当てがあっても、Hypershiftのボタンのまま。別のキーを割り当てた右側面は、そのキーになる。
+        Profile two;
+        two.bindings.insert("tilt_left", {ActionKind::KeyCombo, {}, "HYPERSHIFT"});
+        two.bindings.insert("tilt_right", {ActionKind::KeyCombo, {}, "HYPERSHIFT"});
+        two.bindings.insert("right_side", {ActionKind::KeyCombo, {}, "KEY_F20"});
+        two.hypershiftBindings.insert("tilt_right", {ActionKind::KeyCombo, {}, "KEY_F21"});
+        two.hypershiftBindings.insert("p12_1", {ActionKind::KeyCombo, {}, "KEY_F19"});
+        engine.setProfile(two, "12");
+        QCOMPARE(engine.processKey(rightSide, 1)[0], (OutputEvent{EV_KEY, KEY_F20, 1}));
+        QCOMPARE(engine.processKey(rightSide, 0)[0], (OutputEvent{EV_KEY, KEY_F20, 0}));
+        QVERIFY(engine.processKey(kCodeTiltLeft, 1).isEmpty());
+        QVERIFY(engine.processKey(kCodeTiltRight, 1).isEmpty());
+        QVERIFY(engine.processKey(kCodeTiltLeft, 0).isEmpty());
+        QCOMPARE(engine.processKey(KEY_1, 1)[0], (OutputEvent{EV_KEY, KEY_F19, 1}));
+        QCOMPARE(engine.processKey(KEY_1, 0)[0], (OutputEvent{EV_KEY, KEY_F19, 0}));
+        // 押したままのキーをまとめて離すと、Hypershiftも解ける。
+        QVERIFY(engine.releaseAll().isEmpty());
+        QCOMPARE(engine.processKey(KEY_1, 1)[0], (OutputEvent{EV_KEY, KEY_1, 1}));
+        QCOMPARE(engine.processKey(KEY_1, 0)[0], (OutputEvent{EV_KEY, KEY_1, 0}));
+
+        // スティックは、倒している向きはそのまま保ち、向きが変わった時点のレイヤーを使う。
+        RemapEngine tartarus(findDeviceSpec("tartarus-v2-pro"));
+        Profile stick;
+        stick.bindings.insert("thumb_1", {ActionKind::KeyCombo, {}, "HYPERSHIFT"});
+        stick.bindings.insert("dpad_up", {ActionKind::KeyCombo, {}, "KEY_W"});
+        stick.hypershiftBindings.insert("dpad_up", {ActionKind::KeyCombo, {}, "KEY_I"});
+        tartarus.setProfile(stick);
+        QCOMPARE(tartarus.processStickAxis(ABS_Y, -30000)[0], (OutputEvent{EV_KEY, KEY_W, 1}));
+        QVERIFY(tartarus.processKey(kCodeVendorButton + 0x01, 1).isEmpty());
+        QCOMPARE(tartarus.processStickAxis(ABS_Y, 0)[0], (OutputEvent{EV_KEY, KEY_W, 0}));
+        QCOMPARE(tartarus.processStickAxis(ABS_Y, -30000)[0], (OutputEvent{EV_KEY, KEY_I, 1}));
+        QVERIFY(tartarus.processKey(kCodeVendorButton + 0x01, 0).isEmpty());
+        QCOMPARE(tartarus.processStickAxis(ABS_Y, 0)[0], (OutputEvent{EV_KEY, KEY_I, 0}));
+    }
+
+    void backendEditsTheHypershiftLayer() {
+        using namespace omapse;
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("config.json"), Backend::Mode::Detached);
+        const auto row = [&](const QString &id) {
+            const QVariantList rows = backend.controls();
+            for (const QVariant &value : rows) {
+                if (value.toMap().value("id").toString() == id)
+                    return value.toMap();
+            }
+            return QVariantMap();
+        };
+        const auto offersHypershift = [&] {
+            const QVariantList options = backend.keyOptions();
+            for (const QVariant &value : options) {
+                if (value.toMap().value("token").toString() == "HYPERSHIFT")
+                    return true;
+            }
+            return false;
+        };
+        const auto profile = [&] {
+            return *AppConfig::load(dir.filePath("config.json")).devices["naga-v3-pro"].defaultProfile();
+        };
+
+        backend.selectDevice("naga-v3-pro");
+        backend.setSidePlate("12");
+        QVERIFY(backend.hasHypershiftButton());
+        QCOMPARE(row("right_side").value("bindingText").toString(), QString("Hypershift"));
+
+        // 標準レイヤーの割り当て。Hypershiftは、押している間を検出できる入力にだけ出る。
+        backend.selectControl("p12_1");
+        QVERIFY(offersHypershift());
+        backend.setBindingKeyCombo({}, "KEY_F15");
+        backend.selectControl("scroll_up");
+        QVERIFY(!offersHypershift());
+        backend.setBindingKeyCombo({}, "HYPERSHIFT");
+        QVERIFY(!profile().bindings.contains("scroll_up"));
+
+        // Hypershiftレイヤーでは、割り当てのない入力は標準レイヤーの動作を表示し、Hypershiftのボタン自身は変えられない。
+        backend.setHypershiftLayer(true);
+        QVERIFY(row("p12_1").value("inherited").toBool());
+        QCOMPARE(row("p12_1").value("bindingText").toString(), QString("F15"));
+        QCOMPARE(row("p12_1").value("kind").toString(), QString("default"));
+        QVERIFY(row("right_side").value("locked").toBool());
+        backend.selectControl("right_side");
+        backend.setBindingKeyCombo({}, "KEY_F16");
+        backend.setBindingDisabled();
+        QVERIFY(profile().hypershiftBindings.isEmpty());
+
+        // 割り当ては、表示中のレイヤーに入る。Hypershiftレイヤーでは、Hypershiftは選べない。
+        backend.selectControl("p12_1");
+        QVERIFY(!offersHypershift());
+        backend.setBindingKeyCombo({}, "HYPERSHIFT");
+        QVERIFY(profile().hypershiftBindings.isEmpty());
+        backend.setBindingKeyCombo({"Ctrl"}, "KEY_C");
+        QCOMPARE(profile().hypershiftBindings.value("p12_1"), (BindingAction{ActionKind::KeyCombo, {"Ctrl"}, "KEY_C"}));
+        QCOMPARE(profile().bindings.value("p12_1").key, QString("KEY_F15"));
+        QVERIFY(!row("p12_1").value("inherited").toBool());
+        QCOMPARE(row("p12_1").value("bindingText").toString(), QString("Ctrl+C"));
+        QCOMPARE(backend.selectedControl().value("defaultLabel").toString(), QString("F15"));
+        QCOMPARE(backend.remappedCount(), 2);
+        backend.selectControl("p12_2");
+        backend.setBindingDisabled();
+        QCOMPARE(profile().hypershiftBindings.value("p12_2").kind, ActionKind::Disabled);
+        backend.setBindingDefault();
+        QVERIFY(!profile().hypershiftBindings.contains("p12_2"));
+
+        // 標準レイヤーの表示には、Hypershiftを押している間の動作を添える。
+        backend.setHypershiftLayer(false);
+        backend.selectControl("p12_1");
+        QCOMPARE(backend.selectedControl().value("bindingText").toString(), QString("F15"));
+        QCOMPARE(backend.selectedControl().value("hypershiftText").toString(), QString("Ctrl+C"));
+        backend.selectControl("p12_2");
+        QVERIFY(backend.selectedControl().value("hypershiftText").toString().isEmpty());
+
+        // Hypershiftのボタンにした入力は、Hypershiftレイヤーの割り当てを失う。右側面に別のキーを割り当てても、
+        // ほかにHypershiftのボタンがあればレイヤーは使える。
+        backend.selectControl("p12_1");
+        backend.setBindingKeyCombo({"Ctrl"}, "HYPERSHIFT");
+        QCOMPARE(profile().bindings.value("p12_1"), (BindingAction{ActionKind::KeyCombo, {}, "HYPERSHIFT"}));
+        QVERIFY(!profile().hypershiftBindings.contains("p12_1"));
+        backend.selectControl("right_side");
+        backend.setBindingKeyCombo({}, "KEY_F20");
+        QVERIFY(backend.hasHypershiftButton());
+        backend.selectControl("p12_1");
+        backend.setBindingDefault();
+        QVERIFY(!backend.hasHypershiftButton());
+
+        // 割り当ての初期化は、両方のレイヤーを消す。機器を選び直すと、標準レイヤーの表示に戻る。
+        backend.setHypershiftLayer(true);
+        backend.selectControl("p12_3");
+        backend.setBindingKeyCombo({}, "KEY_F19");
+        backend.resetProfileBindings();
+        QVERIFY(profile().bindings.isEmpty());
+        QVERIFY(profile().hypershiftBindings.isEmpty());
+        backend.selectDevice("viper-v3-pro");
+        QVERIFY(!backend.hypershiftLayer());
+        QVERIFY(!backend.hasHypershiftButton());
+        backend.selectControl("dpi");
+        QVERIFY(!offersHypershift());
+        backend.selectControl("side_back");
+        QVERIFY(offersHypershift());
+
+        // キーボードでは、Hypershiftレイヤーに、機器に組み込みの組み合わせを表示する。
+        backend.selectDevice("blackwidow-v4-75");
+        backend.selectControl("key_p");
+        QCOMPARE(backend.selectedControl().value("hypershiftText").toString(), QString("Print Screen"));
+        backend.setHypershiftLayer(true);
+        QCOMPARE(row("key_p").value("bindingText").toString(), QString("Print Screen"));
+        QCOMPARE(row("fn").value("bindingText").toString(), QString("Hypershift"));
+        QVERIFY(row("fn").value("locked").toBool());
     }
 
     void deviceCommandsMatchTheHardware() {
@@ -1771,16 +2010,55 @@ private slots:
         QCOMPARE(backend.selectedSidePlate(), QString("6"));
         QCOMPARE(backend.controls().size(), 19);
 
+        // Hで、図と右列をHypershiftレイヤーに切り替える。Hypershiftのボタン自身は、そこでは変えられない。
+        auto *layerNote = item(root, "layerNote");
+        auto *fnAction = item(root, "hypershiftAction");
+        QVERIFY(layerNote && fnAction);
+        QVERIFY(!layerNote->isVisible());
+        QTest::keyClick(window, Qt::Key_H);
+        QVERIFY(backend.hypershiftLayer());
+        QVERIFY(layerNote->isVisible());
+        QCOMPARE(layerNote->property("text").toString(),
+                 QString("These bindings apply while a Hypershift button is held."));
+        click(window, item(root, "ctrl_right_side"));
+        QVERIFY(item(root, "lockedNote")->isVisible());
+        QVERIFY(!item(root, "mode_key")->isVisible());
+        QTest::keyClick(window, Qt::Key_R);
+        QVERIFY(!editor->property("capturing").toBool());
+        // ほかの入力の割り当ては、Hypershiftレイヤーに入る。標準レイヤーの右列には、その動作を添える。
+        click(window, item(root, "ctrl_p6_1"));
+        QVERIFY(!item(root, "lockedNote")->isVisible());
+        QVERIFY(item(root, "ctrl_p6_1")->property("isInherited").toBool());
+        click(window, item(root, "mode_key"));
+        click(window, item(root, "mod_Ctrl"));
+        QCOMPARE(bindingValue->property("text").toString(), QString("Ctrl"));
+        QVERIFY(!item(root, "ctrl_p6_1")->property("isInherited").toBool());
+        click(window, item(root, "layer_standard"));
+        QVERIFY(!backend.hypershiftLayer());
+        QCOMPARE(backend.selectedControl().value("kind").toString(), QString("default"));
+        QVERIFY(fnAction->isVisible());
+        QCOMPARE(fnAction->property("text").toString(), QString("With Hypershift: Ctrl"));
+        // Hypershiftのボタンがなくなると、Hypershiftレイヤーで割り当て方を案内する。
+        click(window, item(root, "ctrl_right_side"));
+        backend.setBindingDisabled();
+        click(window, item(root, "layer_hypershift"));
+        QCOMPARE(layerNote->property("text").toString(),
+                 QString("No button is Hypershift. Assign Hypershift to a button in the Standard layer first."));
+        click(window, item(root, "ctrl_p6_1"));
+        click(window, item(root, "mode_default"));
+        QTest::keyClick(window, Qt::Key_H);
+        click(window, item(root, "ctrl_right_side"));
+        click(window, item(root, "mode_default"));
+        QCOMPARE(backend.remappedCount(), 0);
+
         // キーボードを選ぶ。Fnとの組み合わせがあるキーは、右列にそのキーを出す。
         pickOther("blackwidow-v4-75");
         QCOMPARE(backend.controls().size(), 90);
-        auto *fnAction = item(root, "fnAction");
-        QVERIFY(fnAction);
         QTRY_VERIFY(item(root, "ctrl_key_pageup"));
         click(window, item(root, "ctrl_key_pageup"));
         QCOMPARE(backend.selectedControlId(), QString("key_pageup"));
         QVERIFY(fnAction->isVisible());
-        QCOMPARE(fnAction->property("text").toString(), QString("With Fn: Home"));
+        QCOMPARE(fnAction->property("text").toString(), QString("With Hypershift: Home"));
         click(window, item(root, "ctrl_key_q"));
         QCOMPARE(backend.selectedControlId(), QString("key_q"));
         QVERIFY(!fnAction->isVisible());

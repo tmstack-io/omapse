@@ -31,6 +31,8 @@ constexpr uint32_t kCodeVendorButton = 0x20000;
 constexpr uint32_t kCodeDpiNext = 0x30001; // 次のステージ。最後の次は最初に戻る
 constexpr uint32_t kCodeDpiUp = 0x30002;   // 1つ上のステージ
 constexpr uint32_t kCodeDpiDown = 0x30003; // 1つ下のステージ
+// キーを出す代わりに、押している間だけHypershiftレイヤーの割り当てに切り替える動作。
+constexpr uint32_t kCodeHypershift = 0x30004;
 
 constexpr int kDpiMin = 100;
 constexpr int kMaxDpiStages = 5;
@@ -52,11 +54,14 @@ struct ControlSpec {
     double y = 0.0;
     double w = 0.1;
     double h = 0.1;
-    // 割り当てがないときに出すevdevのキーか、DPIを切り替える動作。0なら、evdevのキーやボタンはそのまま通し、
-    // 合成の入力は何も出さない。
+    // 割り当てがないときに出すevdevのキーか、DPIの切り替えやHypershiftの動作。0なら、evdevのキーやボタンは
+    // そのまま通し、合成の入力は何も出さない。
     uint32_t defaultOutput = 0;
-    // Fnを押している間に出すevdevのキー。0なら、Fnを押していても変わらない。
-    uint32_t fnOutput = 0;
+    // Hypershiftレイヤーに割り当てがないときに、Hypershiftを押している間だけ出すevdevのキー。
+    // 0なら、標準レイヤーと同じ動作になる。
+    uint32_t hypershiftOutput = 0;
+    // 押下と解放が同時に届く入力。押している間を検出できない。
+    bool tapOnly = false;
 };
 
 struct DeviceSpec {
@@ -77,15 +82,13 @@ struct DeviceSpec {
     int rawMouseInterface = -1; ///< チルトの状態が載る、マウス用の生のレポートが届く先
     /// 設定できるDPIの上限。0なら、DPIを切り替えられない機器。
     int dpiMax = 0;
-    /// Fnキーの入力コード。0ならFnキーを持たない。割り当てのないFnを押している間は、各入力のfnOutputが出る。
-    uint32_t fnCode = 0;
     QList<ControlSpec> controls;
 };
 
 struct KeyToken {
-    QString token;    // evdevのキーの名前。例: "KEY_C"、"BTN_MIDDLE"。DPIを切り替える動作は"DPI_NEXT"など
+    QString token;    // evdevのキーの名前。例: "KEY_C"、"BTN_MIDDLE"。キーを出さない動作は"DPI_NEXT"、"HYPERSHIFT"など
     QString label;    // 画面に出す名前。例: "C"、"Mouse Middle"
-    uint32_t evdevCode = 0; // evdevのコード。DPIを切り替える動作はkCodeDpi…
+    uint32_t evdevCode = 0; // evdevのコード。キーを出さない動作はkCodeDpi…とkCodeHypershift
     int qtKey = 0;
     bool character = false; // 文字を出すキー。出る文字はキーボードの配列で決まり、labelはUS配列での文字
 };
@@ -97,6 +100,9 @@ QList<ControlSpec> controlsForVariant(const DeviceSpec &spec, const QString &sid
 const ControlSpec *findControl(const DeviceSpec &spec, const QString &controlId);
 const ControlSpec *findControlByEvdevCode(const DeviceSpec &spec, const QString &sidePlate, uint32_t code,
                                           const QString &stickMode = {});
+/// 押している間を検出できる入力か。Hypershiftのボタンにできるのは、こういう入力だけ。
+/// ホイールの回転、スティックの方向、押下と解放が同時に届くボタンは検出できない。
+bool controlCanBeHeld(const ControlSpec &ctrl);
 
 const QList<KeyToken> &knownKeyTokens();
 const KeyToken *findKeyByToken(const QString &token);
