@@ -69,6 +69,21 @@ git pull
 | `?` | Show or hide the shortcuts overlay |
 | `Q` | Quit the window (the remapper keeps running) |
 
+## Importing a Synapse Profile
+
+`bin/import-synapse` copies the button assignments of a profile exported from Razer Synapse 4 (a `.synapse4` file) into an Omapse profile. It needs Python 3.10 or later, and handles exports of the Tartarus V2 Pro and the Naga V3 Pro, the two devices whose exports it was checked against.
+
+```bash
+bin/import-synapse profiles.synapse4                             # list the profiles in the export
+bin/import-synapse profiles.synapse4 FF14 --to FFXIV --dry-run   # show what would change
+bin/import-synapse profiles.synapse4 FF14 --to FFXIV             # write it
+```
+
+- It writes to the Omapse profile named by `--to`, or by the Synapse profile's own name without it, and creates that profile if the device has none of that name.
+- It imports keys with their modifiers, mouse buttons, and disabled buttons, in both the Standard and the Hypershift layer, and which buttons are Hypershift. For the Tartarus it also imports the thumbstick's mode, orientation, and whether it is the left or the right stick. A button the Synapse profile leaves at its default keeps whatever the Omapse profile already has.
+- It does not import DPI stages, macros, controller outputs, or actuation points. Each assignment it skips is listed.
+- Synapse names keys as on a US layout and Omapse as on yours, so a key can be listed under another name after the import. It is the same physical key.
+
 ## Running in the Background
 
 The remapping is done by a daemon, `omapse daemon`, and not by the window. The window edits the profiles and shows what the daemon reports, so closing it changes nothing about the remapping.

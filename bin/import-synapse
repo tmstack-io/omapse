@@ -1,0 +1,380 @@
+#!/usr/bin/env python3
+"""Razer Synapse 4が書き出したプロファイル（.synapse4）の割り当てを、Omapseのプロファイルへ取り込む。
+
+対応するのは、書き出しの実物で確かめたTartarus V2 ProとNaga V3 Proだけ。取り込むのは、標準レイヤーと
+Hypershiftレイヤーのキーとマウスボタンの割り当て、ボタンの無効化、Hypershiftのボタン、Tartarusのスティックの
+設定。DPI、マクロ、コントローラー出力、アクチュエーションポイントは取り込まない。
+"""
+
+import argparse
+import base64
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+# Synapseのキー名 → Omapseのキー名。Synapseの名前はUS配列での名前で、スキャンコードで突き合わせた。
+# 英字、数字、F1〜F24と、ここにない名前のうちOmapseと同じものは`key_token`で扱う。
+KEYS = {
+    "KEY_TILDE": "KEY_GRAVE",
+    "KEY_HYPEN": "KEY_MINUS",
+    "KEY_OPEN_SQUARE_BRACKET": "KEY_LEFTBRACE",
+    "KEY_CLOSE_SQUARE_BRACKET": "KEY_RIGHTBRACE",
+    "KEY_NON_US_POUND": "KEY_BACKSLASH",
+    "KEY_PERIOD": "KEY_DOT",
+    "KEY_SPACEBAR": "KEY_SPACE",
+    "KEY_CAPS_LOCK": "KEY_CAPSLOCK",
+    "KEY_PAGE_UP": "KEY_PAGEUP",
+    "KEY_PAGE_DOWN": "KEY_PAGEDOWN",
+    "KEY_UP_ARROW": "KEY_UP",
+    "KEY_DOWN_ARROW": "KEY_DOWN",
+    "KEY_LEFT_ARROW": "KEY_LEFT",
+    "KEY_RIGHT_ARROW": "KEY_RIGHT",
+    "KEY_PRINT_SCREEN": "KEY_SYSRQ",
+    "KEY_SCROLL_LOCK": "KEY_SCROLLLOCK",
+    "KEY_APPLICATION": "KEY_COMPOSE",
+    "KEY_LEFT_CTRL": "KEY_LEFTCTRL",
+    "KEY_LEFT_SHIFT": "KEY_LEFTSHIFT",
+    "KEY_LEFT_ALT": "KEY_LEFTALT",
+    "KEY_LEFT_GUI": "KEY_LEFTMETA",
+    "KEY_RIGHT_CTRL": "KEY_RIGHTCTRL",
+    "KEY_RIGHT_SHIFT": "KEY_RIGHTSHIFT",
+    "KEY_RIGHT_ALT": "KEY_RIGHTALT",
+    "KEY_RIGHT_GUI": "KEY_RIGHTMETA",
+    "KEY_KATAKANA_HIRAGANA": "KEY_KATAKANAHIRAGANA",
+    "KEY_NUMPAD_PERIOD": "KEY_KPDOT",
+    "KEY_NUMPAD_ENTER": "KEY_KPENTER",
+    "KEY_NUMPAD_PLUS": "KEY_KPPLUS",
+    "KEY_NUMPAD_DASH": "KEY_KPMINUS",
+    "KEY_NUMPAD_ASTERISK": "KEY_KPASTERISK",
+    "KEY_NUMPAD_SLASH": "KEY_KPSLASH",
+    "KEY_NUMPAD_NUM_LOCK": "KEY_NUMLOCK",
+    **{f"KEY_NUMPAD_{n}": f"KEY_KP{n}" for n in range(10)},
+}
+SAME_NAME_KEYS = {
+    "KEY_ESC", "KEY_TAB", "KEY_ENTER", "KEY_BACKSPACE", "KEY_DELETE", "KEY_INSERT", "KEY_HOME", "KEY_END",
+    "KEY_EQUAL", "KEY_SEMICOLON", "KEY_APOSTROPHE", "KEY_COMMA", "KEY_SLASH", "KEY_BACKSLASH", "KEY_YEN",
+    "KEY_RO", "KEY_HENKAN", "KEY_MUHENKAN", "KEY_PAUSE",
+}
+
+# 修飾キー。Omapseが設定に書く順に並べる。
+MODIFIERS = {
+    "KEY_LEFT_CTRL": "Ctrl",
+    "KEY_LEFT_SHIFT": "Shift",
+    "KEY_LEFT_ALT": "Alt",
+    "KEY_LEFT_GUI": "Super",
+    "KEY_RIGHT_CTRL": "RCtrl",
+    "KEY_RIGHT_SHIFT": "RShift",
+    "KEY_RIGHT_ALT": "RAlt",
+    "KEY_RIGHT_GUI": "RSuper",
+}
+
+# マウスボタンの出力。PreviousはButton4、NextはButton5の別名。
+MOUSE_BUTTONS = {
+    "LeftClick": "BTN_LEFT",
+    "Click": "BTN_LEFT",
+    "RightClick": "BTN_RIGHT",
+    "Menu": "BTN_RIGHT",
+    "ScrollButton": "BTN_MIDDLE",
+    "Button4": "BTN_SIDE",
+    "Previous": "BTN_SIDE",
+    "Button5": "BTN_EXTRA",
+    "Next": "BTN_EXTRA",
+}
+
+# Tartarusの入力名 → Omapseの入力のID。キーの入力名は初期値のキーの名前で、印字の番号01〜27の順に並べる。
+_TARTARUS_KEYS = [
+    "KEY_TILDE", "KEY_1", "KEY_2", "KEY_3", "KEY_4", "KEY_5",
+    "KEY_TAB", "KEY_Q", "KEY_W", "KEY_E", "KEY_R", "KEY_T",
+    "KEY_CAPS_LOCK", "KEY_A", "KEY_S", "KEY_D", "KEY_F", "KEY_G",
+    "KEY_LEFT_SHIFT", "KEY_Z", "KEY_X", "KEY_C", "KEY_V",
+    "KEY_LEFT_CTRL", "KEY_B", "KEY_I", "KEY_SPACEBAR",
+]
+TARTARUS_CONTROLS = {
+    **{name: f"k{number:02d}" for number, name in enumerate(_TARTARUS_KEYS, 1)},
+    "KEY_FN": "thumb_1",
+    "DKM_KEYPAD_103": "thumb_2",
+    "DKM_KEYPAD_104": "thumb_3",
+    "KEY_ID_RIGHT_STICK_BTN": "stick_click",
+    "KEY_UP_ARROW": "dpad_up",
+    "KEY_DOWN_ARROW": "dpad_down",
+    "KEY_LEFT_ARROW": "dpad_left",
+    "KEY_RIGHT_ARROW": "dpad_right",
+    "KEY_UP_LEFT_ARROW": "dpad_up_left",
+    "KEY_UP_RIGHT_ARROW": "dpad_up_right",
+    "KEY_DOWN_LEFT_ARROW": "dpad_down_left",
+    "KEY_DOWN_RIGHT_ARROW": "dpad_down_right",
+}
+STICK_MODES = {1: "4way", 2: "8way", 3: "analog"}
+
+# Nagaの入力名 → Omapseの入力のID。サイドプレートのボタンは別の表にある。
+NAGA_CONTROLS = {
+    "LeftClick": "left",
+    "RightClick": "right",
+    "ScrollButton": "middle",
+    "ScrollUp": "scroll_up",
+    "ScrollDown": "scroll_down",
+    "ScrollLeft": "tilt_left",
+    "RepeatScrollLeft": "tilt_left",
+    "ScrollRight": "tilt_right",
+    "RepeatScrollRight": "tilt_right",
+    "DKM_M_106": "top_1",
+    "DKM_SB_210": "top_2",
+    "DKM_M_01": "edge_1",
+    "DKM_M_02": "edge_2",
+    "DKM_HYPERSHIFT": "right_side",
+    "DKM_SB_01": "bottom",
+}
+# サイドプレートのボタンの入力名も、初期値のキーの名前。
+_PLATE_KEYS = ["KEY_1", "KEY_2", "KEY_3", "KEY_4", "KEY_5", "KEY_6",
+               "KEY_7", "KEY_8", "KEY_9", "KEY_0", "KEY_HYPEN", "KEY_EQUAL"]
+NAGA_PLATE_CONTROLS = {
+    "2ButtonSide": {"Button5": "p2_front", "Button4": "p2_back"},
+    "6ButtonSide": {name: f"p6_{number}" for number, name in enumerate(_PLATE_KEYS[:6], 1)},
+    "12ButtonSide": {name: f"p12_{number}" for number, name in enumerate(_PLATE_KEYS, 1)},
+}
+
+# 書き出しのproductId → Omapseの機器のID。
+DEVICES = {747: "tartarus-v2-pro", 231: "naga-v3-pro"}
+
+# 押している間だけHypershiftレイヤーに切り替える割り当て。
+HYPERSHIFT = {"kind": "key", "key": "HYPERSHIFT", "modifiers": []}
+# 割り当てがなくてもHypershiftのボタンになる入力。
+DEFAULT_HYPERSHIFT_BUTTONS = {"tartarus-v2-pro": set(), "naga-v3-pro": {"right_side"}}
+LAYERS = {"bindings": "", "hypershiftBindings": " (Hypershift)"}
+
+
+class Unsupported(Exception):
+    """Omapseの割り当てにできない、1件の割り当て。"""
+
+
+def key_token(name: str) -> str:
+    """Synapseのキー名をOmapseのキー名に変える。"""
+    if name in KEYS:
+        return KEYS[name]
+    if name in SAME_NAME_KEYS or re.fullmatch(r"KEY_([A-Z0-9]|F([1-9]|1[0-9]|2[0-4]))", name):
+        return name
+    raise Unsupported(f"key {name} has no Omapse key")
+
+
+def convert_output(output: dict) -> dict | None:
+    """Synapseの出力1件を、Omapseの割り当てに変える。割り当てがなければNone。"""
+    kind = output.get("outputType")
+    if kind == "defaultGroup":
+        return None
+    if kind == "disableGroup":
+        return {"kind": "disabled"}
+    if kind == "hyperShiftGroup":
+        return HYPERSHIFT
+    if kind == "keyboardGroup":
+        group = output["keyboardGroup"]
+        if not group:
+            return None
+        extra = set(group) - {"key", "modifiers", "keyGroup"}
+        if extra:
+            raise Unsupported(f"keyboard option {', '.join(sorted(extra))} is not supported")
+        unknown = [m for m in group["modifiers"] if m not in MODIFIERS]
+        if unknown:
+            raise Unsupported(f"modifier {unknown[0]} has no Omapse modifier")
+        held = {MODIFIERS[m] for m in group["modifiers"]}
+        return {
+            "kind": "key",
+            "key": key_token(group["key"]),
+            "modifiers": [m for m in MODIFIERS.values() if m in held],
+        }
+    if kind == "mouseGroup":
+        group = output["mouseGroup"]
+        button = MOUSE_BUTTONS.get(group.get("mouseAssignment"))
+        if button is None or set(group) != {"mouseAssignment"}:
+            raise Unsupported(f"mouse output {json.dumps(group)} is not supported")
+        return {"kind": "key", "key": button, "modifiers": []}
+    raise Unsupported(f"output type {kind} is not supported")
+
+
+def convert_mappings(mappings: list[dict], controls: dict[str, str], warnings: list[str]) -> dict[str, dict]:
+    """Synapseの割り当ての一覧を、Omapseのレイヤーごとの「入力のID → 割り当て」に変える。
+
+    変えられない割り当ては飛ばし、理由をwarningsに足す。
+    """
+    layers: dict[str, dict] = {layer: {} for layer in LAYERS}
+    for mapping in mappings:
+        name = mapping["inputID"]
+        layer = "hypershiftBindings" if mapping.get("isHyperShift") else "bindings"
+        try:
+            # アナログキーの割り当ては、押し込みの深さごとの一覧。1件目が通常の割り当て。
+            stages = mapping.get("mapping", [mapping])
+            action = convert_output(stages[0])
+            if any(convert_output(stage) is not None for stage in stages[1:]):
+                raise Unsupported("the second actuation stage is not imported")
+            # Hypershiftレイヤーでは、Hypershiftのボタン自身にもHypershiftが入っている。
+            if action is None or (action == HYPERSHIFT and layer == "hypershiftBindings"):
+                continue
+            if name not in controls:
+                raise Unsupported("Omapse has no such button")
+            control = controls[name]
+            if action == HYPERSHIFT and control.startswith(("scroll_", "dpad_")):
+                raise Unsupported("Omapse cannot tell how long a wheel step or a stick direction is held")
+            if control in layers[layer]:
+                raise Unsupported(f"{control} already has a binding from this profile")
+            layers[layer][control] = action
+        except Unsupported as reason:
+            warnings.append(f"{name}{LAYERS[layer]}: {reason}")
+    return layers
+
+
+def convert_profile(device: str, payload: dict, warnings: list[str]) -> dict:
+    """Synapseのプロファイル1件から、Omapseのプロファイルへ書き込む項目を作る。"""
+    if device == "tartarus-v2-pro":
+        keymap = next(k for k in payload["keymaps"] if k["guid"] == payload["activeKeymapId"])
+        return {
+            **convert_mappings(keymap["mappings"], TARTARUS_CONTROLS, warnings),
+            "stickMode": STICK_MODES[int(payload["directionMode"])],
+            "analogStick": keymap["thumbstickOutput"],
+            "stickRotated": keymap["thumbstickOrientation"] == "rotated",
+        }
+    converted = convert_mappings(payload["mappings"], NAGA_CONTROLS, warnings)
+    for plate, mappings in payload["sidePanelMappings"].items():
+        for layer, bindings in convert_mappings(mappings, NAGA_PLATE_CONTROLS[plate], warnings).items():
+            converted[layer].update(bindings)
+    return converted
+
+
+def slugify(name: str) -> str:
+    """プロファイルの名前からIDを作る。Omapseの画面で作ったときと同じ形にする。"""
+    return re.sub(r"[^a-z0-9]+", "-", name.strip().lower()).strip("-") or "profile"
+
+
+def find_or_add_profile(device_config: dict, name: str) -> tuple[dict, bool]:
+    """名前の一致するプロファイルを返す。なければ作って足す。2つ目の値は、作ったかどうか。"""
+    profiles = device_config["profiles"]
+    matches = [p for p in profiles if p["name"] == name]
+    if len(matches) > 1:
+        sys.exit(f'error: more than one Omapse profile is named "{name}"')
+    if matches:
+        return matches[0], False
+    ids = {p["id"] for p in profiles}
+    profile_id = slugify(name)
+    suffix = 2
+    while profile_id in ids:
+        profile_id = f"{slugify(name)}-{suffix}"
+        suffix += 1
+    profile = {"id": profile_id, "name": name, "isDefault": False, "appRules": [], "bindings": {}}
+    profiles.append(profile)
+    return profile, True
+
+
+def describe(action: dict | None) -> str:
+    """割り当てを1行で表す。"""
+    if action is None:
+        return "(default)"
+    if action["kind"] == "disabled":
+        return "disabled"
+    return "+".join([*action["modifiers"], action["key"]])
+
+
+def apply_to_profile(device: str, profile: dict, converted: dict, warnings: list[str]) -> list[str]:
+    """変換した項目をプロファイルへ書き込み、変わった点を1行ずつ返す。Synapseが割り当てていない入力は変えない。
+
+    Hypershiftのボタンは、Omapseの画面と同じく、Hypershiftレイヤーの割り当てを持たせない。
+    """
+    changes = []
+    standard = profile["bindings"]
+    shifted = profile.get("hypershiftBindings", {})
+
+    def assign(bindings: dict, layer: str, control: str, action: dict | None) -> None:
+        before = bindings.get(control)
+        if before == action:
+            return
+        changes.append(f"{control}{LAYERS[layer]}: {describe(before)} -> {describe(action)}")
+        if action is None:
+            del bindings[control]
+        else:
+            bindings[control] = action
+
+    for control, action in sorted(converted["bindings"].items()):
+        assign(standard, "bindings", control, action)
+    buttons = {control for control, action in standard.items() if action == HYPERSHIFT}
+    buttons |= DEFAULT_HYPERSHIFT_BUTTONS[device] - set(standard)
+    for control in sorted(buttons & set(shifted)):
+        assign(shifted, "hypershiftBindings", control, None)
+    for control, action in sorted(converted["hypershiftBindings"].items()):
+        if control in buttons:
+            warnings.append(f"{control} (Hypershift): the Hypershift button cannot have a binding in that layer")
+        else:
+            assign(shifted, "hypershiftBindings", control, action)
+    if shifted:
+        profile["hypershiftBindings"] = shifted
+    else:
+        profile.pop("hypershiftBindings", None)
+
+    for key, value in converted.items():
+        if key not in LAYERS and profile.get(key) != value:
+            changes.append(f"{key}: {profile.get(key, '(default)')} -> {value}")
+            profile[key] = value
+    return changes
+
+
+def default_config_path() -> Path:
+    """Omapseの設定ファイルの場所。"""
+    base = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+    return Path(base) / "omapse" / "config.json"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Import the button assignments of a Razer Synapse 4 profile export (.synapse4) into an Omapse "
+        "profile. Without PROFILE, list the profiles in the export."
+    )
+    parser.add_argument("export", type=Path, metavar="FILE", help="a .synapse4 file exported from Synapse")
+    parser.add_argument("profile", nargs="?", metavar="PROFILE", help="the name of the Synapse profile to import")
+    parser.add_argument("--to", metavar="NAME", help="the Omapse profile to write to, created if it does not exist "
+                        "(default: the Synapse profile's name)")
+    parser.add_argument("--config", type=Path, default=default_config_path(), metavar="PATH",
+                        help="the Omapse config file (default: %(default)s)")
+    parser.add_argument("--dry-run", action="store_true", help="show the changes without writing them")
+    args = parser.parse_args()
+
+    export = json.loads(args.export.read_text(encoding="utf-8"))
+    device = DEVICES.get(export["productId"])
+    if device is None:
+        sys.exit(f"error: product {export['productId']} is not supported (supported: Tartarus V2 Pro, Naga V3 Pro)")
+    names = [p["name"] for p in export["profiles"]]
+    if args.profile is None:
+        print(f"{device}:")
+        for name in names:
+            print(f"  {name}")
+        return
+    if names.count(args.profile) != 1:
+        sys.exit(f'error: the export has no single profile named "{args.profile}" (it has: {", ".join(names)})')
+    payload = json.loads(base64.b64decode(export["profiles"][names.index(args.profile)]["payload"]))
+
+    warnings: list[str] = []
+    converted = convert_profile(device, payload, warnings)
+
+    if not args.config.exists():
+        sys.exit(f"error: {args.config} does not exist. Open Omapse once to create it.")
+    config = json.loads(args.config.read_text(encoding="utf-8"))
+    profile, created = find_or_add_profile(config["devices"][device], args.to or args.profile)
+    changes = apply_to_profile(device, profile, converted, warnings)
+
+    print(f'{device}: "{args.profile}" -> {"new" if created else "existing"} Omapse profile "{profile["name"]}"')
+    for change in changes:
+        print(f"  {change}")
+    for warning in warnings:
+        print(f"  skipped {warning}", file=sys.stderr)
+    if args.dry_run:
+        print("Dry run: nothing was written.")
+        return
+    if not changes and not created:
+        print("Nothing to change.")
+        return
+    # 一時ファイルに書いてから置き換える。途中で失敗しても、既存の設定が途中で切れない。
+    temporary = args.config.with_name(args.config.name + ".import")
+    temporary.write_text(json.dumps(config, ensure_ascii=False, indent=4) + "\n", encoding="utf-8")
+    temporary.replace(args.config)
+    print(f"Wrote {args.config}.")
+
+
+if __name__ == "__main__":
+    main()
