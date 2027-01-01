@@ -427,7 +427,7 @@ ApplicationWindow {
                         }
                     }
 
-                    // 図と編集欄で扱うレイヤー。
+                    // 図と編集欄で扱うレイヤーと、4方向の斜め入力の幅。
                     GridLayout {
                         columns: 2
                         Layout.fillWidth: true
@@ -445,8 +445,35 @@ ApplicationWindow {
                             onPicked: function(value) { backend.setHypershiftLayer(value === "hypershift") }
                         }
 
+                        RowLayout {
+                            id: diagonalOptions
+                            visible: backend.activeStickMode === "4way"
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Label {
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignRight
+                                text: qsTr("Diagonal width")
+                                font.pixelSize: 12
+                                color: theme.colors.muted
+                            }
+
+                            SegmentedPicker {
+                                namePrefix: "diagonalWidth_"
+                                current: String(backend.diagonalWidth)
+                                options: [
+                                    { value: "15", label: "15°" },
+                                    { value: "30", label: "30°" },
+                                    { value: "45", label: "45°" }
+                                ]
+                                onPicked: function(value) { backend.setDiagonalWidth(Number(value)) }
+                            }
+                        }
+
                         Label {
                             objectName: "layerNote"
+                            Layout.columnSpan: diagonalOptions.visible ? 2 : 1
                             Layout.fillWidth: true
                             visible: backend.hypershiftLayer
                             text: backend.hasHypershiftButton

@@ -277,6 +277,12 @@ QString Backend::activeStickMode() const {
     return p ? p->stickMode : QString("4way");
 }
 
+int Backend::diagonalWidth() const {
+    const auto dc = m_config.devices.value(m_selectedDeviceId);
+    const Profile *p = dc.findProfile(editProfileId());
+    return p ? p->diagonalWidth : 45;
+}
+
 QString Backend::activeAnalogStick() const {
     const auto dc = m_config.devices.value(m_selectedDeviceId);
     const Profile *p = dc.findProfile(editProfileId());
@@ -650,6 +656,19 @@ void Backend::cycleStickMode() {
     const int idx = spec->stickModes.indexOf(cur);
     const QString next = spec->stickModes[(idx + 1) % spec->stickModes.size()];
     setStickMode(next);
+}
+
+void Backend::setDiagonalWidth(int degrees) {
+    if (activeStickMode() != "4way" || !Profile::isDiagonalWidth(degrees))
+        return;
+    auto &dc = m_config.devices[m_selectedDeviceId];
+    Profile *p = dc.findProfile(editProfileId());
+    if (!p || p->diagonalWidth == degrees)
+        return;
+    p->diagonalWidth = degrees;
+    persist();
+    pushRunnerConfig();
+    emit stateChanged();
 }
 
 void Backend::setAnalogStick(const QString &stick) {

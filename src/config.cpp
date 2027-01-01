@@ -108,6 +108,8 @@ QJsonObject Profile::toJson() const {
     obj.insert("isDefault", isDefault);
     if (!stickMode.isEmpty())
         obj.insert("stickMode", stickMode);
+    if (diagonalWidth != 45)
+        obj.insert("diagonalWidth", diagonalWidth);
     if (!analogStick.isEmpty())
         obj.insert("analogStick", analogStick);
     if (stickRotated)
@@ -149,6 +151,9 @@ Profile Profile::fromJson(const QJsonObject &obj) {
     profile.isDefault = obj.value("isDefault").toBool();
     const QString mode = obj.value("stickMode").toString("4way");
     profile.stickMode = (mode == "8way" || mode == "analog") ? mode : QString("4way");
+    const int width = obj.value("diagonalWidth").toInt();
+    if (isDiagonalWidth(width))
+        profile.diagonalWidth = width;
     const QString stick = obj.value("analogStick").toString("left");
     profile.analogStick = (stick == "right") ? QString("right") : QString("left");
     profile.stickRotated = obj.value("stickRotated").toBool();

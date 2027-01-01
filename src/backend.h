@@ -24,6 +24,7 @@ class Backend : public QObject {
     Q_PROPERTY(QStringList availableSidePlates READ availableSidePlates NOTIFY stateChanged)
     Q_PROPERTY(QString attachedSidePlate READ attachedSidePlate NOTIFY stateChanged)
     Q_PROPERTY(QString activeStickMode READ activeStickMode NOTIFY stateChanged)
+    Q_PROPERTY(int diagonalWidth READ diagonalWidth NOTIFY stateChanged)
     Q_PROPERTY(QString activeAnalogStick READ activeAnalogStick NOTIFY stateChanged)
     Q_PROPERTY(bool activeStickRotated READ activeStickRotated NOTIFY stateChanged)
     Q_PROPERTY(QStringList availableStickModes READ availableStickModes NOTIFY stateChanged)
@@ -76,6 +77,8 @@ public:
     /// 選んでいる機器に付いているサイドパネル。"2"・"6"・"12"、付いていなければ"none"、分からなければ空。
     QString attachedSidePlate() const;
     QString activeStickMode() const;
+    /// 編集中のプロファイルで斜め入力とする角度の幅（度）。
+    int diagonalWidth() const;
     QString activeAnalogStick() const;
     bool activeStickRotated() const;
     QStringList availableStickModes() const;
@@ -124,6 +127,8 @@ public:
     Q_INVOKABLE void setSidePlate(const QString &plate);
     Q_INVOKABLE void setStickMode(const QString &mode);
     Q_INVOKABLE void cycleStickMode();
+    /// 4方向で斜めの同時入力を受け付ける幅を度で指定する。
+    Q_INVOKABLE void setDiagonalWidth(int degrees);
     Q_INVOKABLE void setAnalogStick(const QString &stick);
     /// 編集中のプロファイルで、スティックの向きを回転後にするかどうかを決める。
     Q_INVOKABLE void setStickRotated(bool rotated);

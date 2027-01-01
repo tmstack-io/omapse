@@ -54,11 +54,14 @@ void RemapEngine::setDevice(const DeviceSpec *spec) {
 
 QList<OutputEvent> RemapEngine::setProfile(const Profile &profile, const QString &sidePlate) {
     QList<OutputEvent> cleanup;
+    const bool widthChanged = profile.stickMode == "4way" && m_profile.diagonalWidth != profile.diagonalWidth;
     if (m_profile.stickMode != profile.stickMode || m_profile.analogStick != profile.analogStick
         || m_profile.stickRotated != profile.stickRotated)
         cleanup = resetStickState();
     m_profile = profile;
     m_sidePlate = sidePlate;
+    if (widthChanged && !m_stickSector.isEmpty())
+        return updateStickSector(nullptr);
     return cleanup;
 }
 
@@ -121,10 +124,12 @@ QString RemapEngine::stickSector() const {
     const int64_t ay = y < 0 ? -y : y;
     const QString horizontal = x < 0 ? "dpad_left" : "dpad_right";
     const QString vertical = y < 0 ? "dpad_up" : "dpad_down";
-    // 4方向でも8方向でも、45度ずつ8つに分ける。tan(22.5度)は約0.4142。
-    if (ay * 10000 < ax * 4142)
+    // 軸から斜めの端までの傾きはtan(45度 − 幅/2)。従来と同じく1万倍して比べる。
+    const int width = m_profile.stickMode == "4way" ? m_profile.diagonalWidth : 45;
+    const int slope = width == 15 ? 7673 : width == 30 ? 5774 : 4142;
+    if (ay * 10000 < ax * slope)
         return horizontal;
-    if (ax * 10000 < ay * 4142)
+    if (ax * 10000 < ay * slope)
         return vertical;
     return vertical + (x < 0 ? "_left" : "_right");
 }
@@ -157,6 +162,11 @@ QList<OutputEvent> RemapEngine::processStickAxis(uint16_t absCode, int32_t value
     else
         return out;
 
+    return updateStickSector(matchedControlId);
+}
+
+QList<OutputEvent> RemapEngine::updateStickSector(QString *matchedControlId) {
+    QList<OutputEvent> out;
     const QString next = stickSector();
     if (next == m_stickSector)
         return out;

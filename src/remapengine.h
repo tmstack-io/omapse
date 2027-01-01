@@ -60,6 +60,8 @@ private:
     bool wheelReplaced(const ControlSpec &ctrl) const;
     QList<uint16_t> stickCodesFor(const QString &sector) const;
     QString stickSector() const;
+    /// 軸の値か斜め入力の幅が変わったときに、今の向きに合わせて押下中のキーを更新する。
+    QList<OutputEvent> updateStickSector(QString *matchedControlId);
     QList<OutputEvent> resetStickState();
 
     const DeviceSpec *m_spec = nullptr;

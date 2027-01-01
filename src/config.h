@@ -36,6 +36,7 @@ struct Profile {
     QStringList appRules; // Hyprlandのウィンドウクラスのglobパターン
     bool isDefault = false;
     QString stickMode = "4way";   // Tartarusのスティック: "4way"・"8way"・"analog"
+    int diagonalWidth = 45;       // 4方向で各斜めを同時入力とする角度の幅（度）
     QString analogStick = "left"; // スティックの出力先: "left"（ABS_X/Y）か"right"（ABS_RX/RY）。機器に設定する
     bool stickRotated = false;    // スティックの向きを回転後にするか。機器に設定する
     // マウスのDPIのステージ（低い順）。空なら、機器が持っているステージを初めて使うときに取り込む。機器に設定する
@@ -45,6 +46,8 @@ struct Profile {
     // Hypershiftのボタンを押している間の割り当て。ない入力は、機器に組み込みの組み合わせか、bindingsと同じ動作になる。
     QMap<QString, BindingAction> hypershiftBindings;
 
+    /// 4方向の斜め入力で選べる幅か。
+    static bool isDiagonalWidth(int degrees) { return degrees == 15 || degrees == 30 || degrees == 45; }
     /// その入力が、押している間Hypershiftレイヤーに切り替えるボタンか。bindingsと、機器の既定の動作で決まる。
     bool isHypershiftButton(const ControlSpec &ctrl) const;
     bool matchesWindow(const QString &windowClass) const;

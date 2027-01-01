@@ -686,6 +686,56 @@ private slots:
         QVERIFY(sector.isEmpty());
     }
 
+    /// 斜めの両端をまたぐとき、上下左右のうち必要なキーだけが変わる。
+    void fourWayDiagonalWidth() {
+        using namespace omapse;
+        QCOMPARE(Profile::fromJson({}).diagonalWidth, 45);
+        QCOMPARE(Profile::fromJson({{"diagonalWidth", 20}}).diagonalWidth, 45);
+        // 長い軸を30000に固定し、短い軸を境界の少し手前と少し先に動かす。
+        for (const auto [width, boundary] : {std::pair{15, 23020}, {30, 17321}, {45, 12426}}) {
+            Profile profile;
+            profile.diagonalWidth = width;
+            const Profile saved = Profile::fromJson(profile.toJson());
+            QCOMPARE(saved.diagonalWidth, width);
+            RemapEngine engine(findDeviceSpec("tartarus-v2-pro"));
+            engine.setProfile(saved);
+            engine.processStickAxis(ABS_Y, -30000);
+            QVERIFY(engine.processStickAxis(ABS_X, boundary - 5).isEmpty());
+            QString sector;
+            const auto diagonal = engine.processStickAxis(ABS_X, boundary + 5, &sector);
+            QCOMPARE(sector, QString("dpad_up_right"));
+            QCOMPARE(diagonal.first(), (OutputEvent{EV_KEY, KEY_RIGHT, 1}));
+            QVERIFY(engine.processStickAxis(ABS_X, 30000).isEmpty());
+            QVERIFY(engine.processStickAxis(ABS_Y, -boundary - 5).isEmpty());
+            const auto right = engine.processStickAxis(ABS_Y, -boundary + 5, &sector);
+            QCOMPARE(sector, QString("dpad_right"));
+            QCOMPARE(right.first(), (OutputEvent{EV_KEY, KEY_UP, 0}));
+        }
+
+        // 左下に倒したまま幅を変えても、下は押したまま、左だけを離して押し直す。
+        RemapEngine engine(findDeviceSpec("tartarus-v2-pro"));
+        Profile profile;
+        engine.processStickAxis(ABS_Y, 30000);
+        engine.processStickAxis(ABS_X, -15000);
+        profile.diagonalWidth = 15;
+        const auto narrow = engine.setProfile(profile);
+        QCOMPARE(narrow.size(), 2);
+        QCOMPARE(narrow.first(), (OutputEvent{EV_KEY, KEY_LEFT, 0}));
+        profile.diagonalWidth = 45;
+        const auto wide = engine.setProfile(profile);
+        QCOMPARE(wide.size(), 2);
+        QCOMPARE(wide.first(), (OutputEvent{EV_KEY, KEY_LEFT, 1}));
+
+        // 8方向は4方向で選んだ幅にかかわらず45度。
+        profile.stickMode = "8way";
+        profile.diagonalWidth = 15;
+        engine.setProfile(profile);
+        engine.processStickAxis(ABS_Y, 30000);
+        QString sector;
+        engine.processStickAxis(ABS_X, -15000, &sector);
+        QCOMPARE(sector, QString("dpad_down_left"));
+    }
+
     void hypershiftSwitchesLayersWhileHeld() {
         using namespace omapse;
         const auto *naga = findDeviceSpec("naga-v3-pro");
@@ -1753,6 +1803,16 @@ private slots:
         QCOMPARE(backend.activeStickMode(), QString("4way"));
         QCOMPARE(backend.controls().size(), 35);
 
+        auto *width15 = item(root, "diagonalWidth_15");
+        auto *width30 = item(root, "diagonalWidth_30");
+        auto *width45 = item(root, "diagonalWidth_45");
+        QVERIFY(width15 && width30 && width45);
+        QVERIFY(width45->property("isCurrent").toBool());
+        click(window, width15);
+        QVERIFY(width15->property("isCurrent").toBool());
+        click(window, width30);
+        QVERIFY(width30->property("isCurrent").toBool());
+
         // 4方向のスティックを斜めに倒している間は、図にない斜めの代わりに、上と左の2つを強調する。
         QVERIFY(item(root, "deviceCanvas"));
         item(root, "deviceCanvas")->setProperty("activeControlId", "dpad_up_left");
@@ -1765,8 +1825,10 @@ private slots:
         QTest::keyClick(window, Qt::Key_M);
         QCOMPARE(backend.activeStickMode(), QString("8way"));
         QCOMPARE(backend.controls().size(), 39);
+        QVERIFY(!width30->isVisible());
         QTest::keyClick(window, Qt::Key_M);
         QCOMPARE(backend.activeStickMode(), QString("analog"));
+        QVERIFY(!width30->isVisible());
         QCOMPARE(backend.selectedControlId(), QString("stick_analog"));
         QVERIFY(item(root, "analog_right"));
         click(window, item(root, "analog_right"));
@@ -1775,6 +1837,7 @@ private slots:
         QCOMPARE(backend.activeStickMode(), QString("4way"));
 
         // 図の右上の切り替えでもモードを選べる。
+        QVERIFY(width30->isVisible() && width30->property("isCurrent").toBool());
         QVERIFY(item(root, "stickMode_8way"));
         click(window, item(root, "stickMode_8way"));
         QCOMPARE(backend.activeStickMode(), QString("8way"));
@@ -1802,6 +1865,7 @@ private slots:
         // 新しいプロファイルのスティックは4方向で、名前に含まれるMを打っても切り替わらない。
         type(window, "Game 2");
         QCOMPARE(backend.activeStickMode(), QString("4way"));
+        QVERIFY(width45->property("isCurrent").toBool());
         QCOMPARE(backend.selectedDeviceId(), QString("tartarus-v2-pro"));
         QTest::keyClick(window, Qt::Key_Return);
         QCOMPARE(backend.editProfileName(), QString("Game 2"));
